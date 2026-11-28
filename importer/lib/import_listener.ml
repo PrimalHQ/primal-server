@@ -27,7 +27,8 @@ let zero = { imported = 0; duplicates = 0; rejected = 0; errors = 0 }
 (* Julia App.broadcast_reply (app_ext.jl:2444): for a text note, push the thread's root/reply
    target events (the ones its e-tags mark "root"/"reply") to the author's relays, so the
    author's relays hold the context of the reply. Relay lookup needs the DB (under the lock);
-   the network part runs detached, bounded by [timeout]. *)
+   the network part runs detached, bounded by [timeout]. The relay URLs are the author's (from
+   their relay list event): public destinations only. *)
 let broadcast_reply ~sw ~net ~clock ?proxy ~timeout (est : CS.est) (e : Nostr.t) : unit =
   if e.kind = Nostr.kind_text_note then begin
     let relays = CSE.get_user_relays est e.pubkey in
@@ -46,7 +47,7 @@ let broadcast_reply ~sw ~net ~clock ?proxy ~timeout (est : CS.est) (e : Nostr.t)
           List.iter
             (fun (t : Nostr.t) ->
               let rs =
-                Relay_broadcast.broadcast ~net ~clock ?proxy ~timeout ~relays (Nostr.to_string t)
+                Relay_broadcast.broadcast ~net ~clock ?proxy ~public_only:true ~timeout ~relays (Nostr.to_string t)
               in
               log "broadcast_reply %s -> %d/%d relays accepted" (Nostr.id_hex t)
                 (Relay_broadcast.accepted_count rs) (List.length relays))

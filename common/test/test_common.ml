@@ -109,6 +109,123 @@ let test_relay_url () =
   Alcotest.check relay_url_t "trailing slash" (Some ((true, "nos.lol"), (443, "/"))) (pr "wss://nos.lol/");
   Alcotest.check relay_url_t "http rejected" None (pr "https://x.y")
 
+(* relay URLs from untrusted input: what goes into the handshake request is a plain host, port and
+   path, or the URL is refused *)
+let test_relay_url_untrusted () =
+  let ok name expected u = Alcotest.check relay_url_t name (Some expected) (pr u) and no name u = Alcotest.check relay_url_t name None (pr u) in
+  ok "path" ((true, "relay.example"), (443, "/path")) "wss://relay.example/path";
+  ok "port" ((false, "relay.example"), (8080, "/")) "ws://relay.example:8080";
+  ok "query kept" ((true, "relay.example"), (443, "/?a=b&c=d")) "wss://relay.example/?a=b&c=d";
+  ok "scheme case, ends trimmed" ((true, "Relay.Example"), (443, "/")) " \tWSS://Relay.Example\r\n";
+  ok "underscore, trailing dot" ((false, "my_relay.example."), (80, "/")) "ws://my_relay.example.";
+  ok "ipv4" ((false, "203.0.113.7"), (7777, "/")) "ws://203.0.113.7:7777";
+  ok "ipv6" ((true, "[2001:db8::1]"), (443, "/")) "wss://[2001:db8::1]";
+  ok "ipv6 with port and path" ((false, "[2001:db8::1]"), (7777, "/x")) "ws://[2001:db8::1]:7777/x";
+  (* a control character or a space anywhere inside the URL *)
+  let base = "wss://relay.example:444/some/path?x=1" in
+  List.iter
+    (fun c ->
+      for i = 1 to String.length base - 1 do
+        no (Printf.sprintf "%S at %d" c i) (String.sub base 0 i ^ c ^ String.sub base i (String.length base - i))
+      done)
+    [ "\r"; "\n"; "\r\n"; " "; "\t"; "\000"; "\x0b"; "\x1f"; "\x7f" ];
+  List.iter (fun c -> no (Printf.sprintf "leading %S" c) (c ^ base); no (Printf.sprintf "trailing %S" c) (base ^ c)) [ "\000"; "\x1f"; "\x7f" ];
+  no "request in the path" "ws://203.0.113.7:8080/a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}";
+  no "header in the host" "ws://relay.example\r\nX-A: b/";
+  (* hosts *)
+  List.iter
+    (fun u -> no u u)
+    [ "wss://"; "wss:///path"; "wss://:443/path"; "ws://[]/"; "ws://[::1/"; "ws://[::1]x/"; "ws://[::1]:/"; "ws://[relay.example]/"; "wss://user@relay.example/";
+      "wss://user:pw@relay.example/"; "wss://relay..example/"; "wss://.relay.example/"; "wss://relay.example?x=1"; "wss://relay.example#x"; "ws://127.1/";
+      "ws://2130706433/"; "ws://0x7f.0.0.1/"; "ws://1.2.3.4.5/"; "wss://rel%61y.example/"; "wss://r\xc3\xa9lay.example/"; "wss://" ^ String.make 64 'a' ^ ".example/";
+      "wss://" ^ String.concat "." (List.init 64 (fun _ -> "abc")) ^ "/" ];
+  (* ports *)
+  List.iter (fun p -> no ("port " ^ p) ("ws://relay.example:" ^ p ^ "/")) [ ""; "0"; "65536"; "-1"; "+80"; "0x50"; "80a"; "8_0"; "123456" ];
+  ok "port 65535" ((false, "relay.example"), (65535, "/")) "ws://relay.example:65535/";
+  (* length *)
+  let long n = "wss://relay.example/" ^ String.make (n - 20) 'a' in
+  Alcotest.(check bool) "2048 bytes" true (pr (long 2048) <> None);
+  no "2049 bytes" (long 2049)
+
+(* Ws_client.connect's own check, for callers that do not go through parse_relay_url *)
+let test_ws_request_safe () =
+  let safe ?(headers = []) host path = Ws_client.request_safe ~host ~path ~headers in
+  Alcotest.(check bool) "plain" true (safe "relay.example" "/v1?x=1");
+  Alcotest.(check bool) "headers" true (safe ~headers:[ ("Sec-WebSocket-Protocol", "a, b") ] "relay.example" "/");
+  List.iter
+    (fun c ->
+      Alcotest.(check bool) (Printf.sprintf "host %S" c) false (safe ("relay.example" ^ c ^ "x") "/");
+      Alcotest.(check bool) (Printf.sprintf "path %S" c) false (safe "relay.example" ("/a" ^ c ^ "b"));
+      Alcotest.(check bool) (Printf.sprintf "header value %S" c) false (safe ~headers:[ ("X-A", "b" ^ c ^ "X-C: d") ] "relay.example" "/");
+      Alcotest.(check bool) (Printf.sprintf "header name %S" c) false (safe ~headers:[ ("X-A" ^ c, "b") ] "relay.example" "/"))
+    [ "\r"; "\n"; "\r\n"; "\000"; "\t"; "\x7f" ];
+  Alcotest.(check bool) "space in host" false (safe "relay.example x" "/");
+  Alcotest.(check bool) "space in path" false (safe "relay.example" "/a HTTP/1.1");
+  Alcotest.(check bool) "empty host" false (safe "" "/");
+  Alcotest.(check bool) "empty path" false (safe "relay.example" "");
+  Alcotest.(check bool) "colon in header name" false (safe ~headers:[ ("X-A:X-B", "d") ] "relay.example" "/")
+
+(* public destinations only: the checks that need no network *)
+let test_public_host () =
+  let public h = Alcotest.(check bool) h true (Http.public_host h) and refused h = Alcotest.(check bool) h false (Http.public_host h) in
+  List.iter public
+    [ "1.1.1.1"; "8.8.8.8"; "100.63.255.255"; "172.32.0.1"; "[2606:4700::1111]"; "2606:4700::1111"; "relay.example"; "Relay.Example."; "my_relay.example"; "1.relay.example"; "xn--e1afmkfd.xn--p1ai";
+      "localhost.example"; "notlocalhost" ];
+  List.iter refused
+    [ "127.0.0.1"; "127.255.255.254"; "0.0.0.0"; "10.1.2.3"; "172.16.0.1"; "172.31.255.255"; "192.168.1.20"; "169.254.169.254"; "100.64.0.1"; "224.0.0.1"; "255.255.255.255";
+      "[::1]"; "::1"; "[::]"; "[fe80::1]"; "[fd00::1]"; "[fc00::1]"; "[::ffff:127.0.0.1]"; "[::ffff:192.168.1.20]"; "[::ffff:8.8.8.8]"; "[ff02::1]";
+      "localhost"; "LOCALHOST"; "localhost."; "x.localhost"; "a.b.LocalHost."; "";
+      (* not names, and not addresses as written here *)
+      "127.1"; "2130706433"; "0x7f000001"; "0177.0.0.1"; "127.0.0.1."; "relay.example.1"; "[::1"; "::1]"; "fe80::1%eth0"; "relay.example:80"; "relay.example/x"; "a b.example"; "relay.example\r\n"; "." ];
+  let ip s = Eio.Net.Ipaddr.of_raw (Ipaddr.to_octets (Ipaddr.of_string_exn s)) in
+  let addr = Alcotest.(option string) and pa l = Option.map (fun (a : Eio.Net.Ipaddr.v4v6) -> Ipaddr.to_string (Ipaddr.of_octets_exn (a :> string))) (Http.public_address (List.map ip l)) in
+  Alcotest.check addr "one public" (Some "1.1.1.1") (pa [ "1.1.1.1" ]);
+  Alcotest.check addr "all public: the first" (Some "8.8.8.8") (pa [ "8.8.8.8"; "1.1.1.1" ]);
+  Alcotest.check addr "public then private" None (pa [ "1.1.1.1"; "192.168.1.20" ]);
+  Alcotest.check addr "private then public" None (pa [ "127.0.0.1"; "1.1.1.1" ]);
+  Alcotest.check addr "link-local" None (pa [ "169.254.169.254" ]);
+  Alcotest.check addr "no address" None (pa [])
+
+(* public destinations only, at a loopback listener that counts its connections: a refused relay
+   is never connected to, directly or through the proxy, and a relay that is not refused goes to
+   the proxy when there is one *)
+let test_public_only_connect () =
+  let open Eio.Std in
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env and net = Eio.Stdenv.net env in
+  Switch.run @@ fun sw ->
+  let sock = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr sock with `Tcp (_, p) -> p | _ -> assert false in
+  let accepted = ref 0 in
+  Fiber.fork_daemon ~sw (fun () ->
+      while true do
+        Eio.Net.accept_fork ~sw sock ~on_error:ignore (fun _ _ -> incr accepted)
+      done;
+      `Stop_daemon);
+  let send ?proxy ?public_only url = Relay_broadcast.send_one ~net ~clock ?proxy ?public_only ~timeout:5.0 ~url "[\"EVENT\",{}]" in
+  let failed (r : Relay_broadcast.response) = r.error <> None in
+  let here = Printf.sprintf "ws://127.0.0.1:%d/" port in
+  List.iter
+    (fun url -> Alcotest.(check bool) ("refused: " ^ url) true (failed (send ~public_only:true url)))
+    [ here; Printf.sprintf "ws://localhost:%d/" port; Printf.sprintf "ws://x.localhost:%d/" port; Printf.sprintf "ws://[::1]:%d/" port; Printf.sprintf "ws://[::ffff:127.0.0.1]:%d/" port;
+      "ws://192.168.1.20:7777/"; "ws://169.254.169.254/"; "ws://10.0.0.1/" ];
+  Alcotest.(check int) "no connection for a refused relay" 0 !accepted;
+  let proxy = ("127.0.0.1", port) in
+  List.iter (fun url -> Alcotest.(check bool) ("refused in front of the proxy: " ^ url) true (failed (send ~proxy ~public_only:true url))) [ here; "ws://localhost/"; "ws://[fd00::1]/"; "ws://192.168.1.20/" ];
+  Alcotest.(check int) "no connection to the proxy for a refused relay" 0 !accepted;
+  (* the injected request never leaves, whatever the caller asked for *)
+  Alcotest.(check bool) "control characters" true (failed (send (here ^ "a HTTP/1.1\r\nHost: x\r\n\r\nx")));
+  (match Ws_client.connect ~sw ~net ~clock ~host:"127.0.0.1" ~port ~path:"/a HTTP/1.1\r\nX-A: b" () with
+  | _ -> Alcotest.fail "connected with a CRLF in the path"
+  | exception Ws_client.Handshake_failed _ -> ());
+  Alcotest.(check int) "no connection for an unsafe request" 0 !accepted;
+  (* a name is the proxy's to resolve (here the proxy is no proxy at all: the attempt fails there) *)
+  Alcotest.(check bool) "public relay through the proxy" true (failed (send ~proxy ~public_only:true "ws://relay.example:7777/"));
+  Alcotest.(check int) "the proxy was connected to" 1 !accepted;
+  (* off by default: the daemons' own connections to internal addresses *)
+  Alcotest.(check bool) "internal relay, guard off" true (failed (send here));
+  Alcotest.(check int) "connected" 2 !accepted
+
 let test_procinfo () =
   Alcotest.(check string) "hms" "01:01:05" (Procinfo.fmt_hms 3665);
   Alcotest.(check string) "bytes K" "1K" (Procinfo.fmt_bytes 1024);
@@ -316,7 +433,9 @@ let () =
           Alcotest.test_case "real events" `Quick test_real_events;
           Alcotest.test_case "json roundtrip" `Quick test_event_json_roundtrip;
         ] );
-      ("relay_broadcast", [ Alcotest.test_case "parse url" `Quick test_relay_url ]);
+      ( "relay_broadcast",
+        [ Alcotest.test_case "parse url" `Quick test_relay_url; Alcotest.test_case "untrusted url" `Quick test_relay_url_untrusted; Alcotest.test_case "request safe" `Quick test_ws_request_safe;
+          Alcotest.test_case "public host" `Quick test_public_host; Alcotest.test_case "public only" `Quick test_public_only_connect ] );
       ("s3", [ Alcotest.test_case "sigv4 presign" `Quick test_s3_presign ]);
       ("langid", [ Alcotest.test_case "detect" `Quick test_langid ]);
       ("phases", [ Alcotest.test_case "slots" `Quick test_phases ]);

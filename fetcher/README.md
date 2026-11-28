@@ -40,7 +40,10 @@ Every relay is one fiber; relays are spread over `num_domains` OCaml domains by 
 fiber loops:
 
 1. Connect (WebSocket, TLS for `wss`) within `timeout_s`, through the SOCKS5 `proxy` unless the
-   URL is in `no_proxy_relays`. The proxy resolves host names (`socks5h` behaviour). Relays that
+   URL is in `no_proxy_relays`. The proxy resolves host names (`socks5h` behaviour). A relay that
+   is not in `extra_relays` or `no_proxy_relays` (its URL comes from a list or from an event) is
+   connected at a public address only: an IP literal outside the public ranges or a `localhost`
+   name is refused, and without a proxy so is a name with a non-public address. Relays that
    have never delivered a message first take one of `connect_concurrency` connection slots per
    domain, so reconnecting live relays never queue behind dead ones.
 2. Send two REQs: `{"since": S}` and `{"since": S, "authors": ["00", ..., "ff"]}`. When `req_kinds`
@@ -151,7 +154,7 @@ listed, it is allowed; unknown keys are ignored. `primal_fetcherd --check-config
 | `archive_enabled` | bool | Write the message archive | |
 | `relays_dir` | string | Directory of the `relays-*.txt` files | this directory's `relays/` |
 | `relays_file` | string or null | A single relay list used instead of `relays_dir`, verbatim | `null` |
-| `extra_relays` | string list | Relay URLs added to the file set (e.g. an internal relay) | |
+| `extra_relays` | string list | Relay URLs added to the file set (e.g. an internal relay); only these and `no_proxy_relays` may be at non-public addresses | |
 | `no_proxy_relays` | string list | URLs connected directly even when `proxy` is set | |
 | `proxy` | string or null | SOCKS5 proxy for relay connections, `socks5h://host:port` or `socks5://host:port` (port defaults to 1080) | |
 | `fetcher_since` | int or null | `since` for relays without a resume file; `null` = now | `null` |

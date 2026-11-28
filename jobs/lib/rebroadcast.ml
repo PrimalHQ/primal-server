@@ -49,7 +49,8 @@ let get_user_events (dbh : Postgres.dbh) ~pubkey ~(kinds : int list option) ~sin
 type result = { success : bool; relays_done : int; events_done : int; sends : int; duplicates : int; per_eid : (string * int) list; timedout : bool }
 
 (* broadcast_events: one connection per relay, events in order at [rate]/s, OKs counted per event;
-   done when every event was accepted somewhere, or after [timeout] *)
+   done when every event was accepted somewhere, or after [timeout]. The relays are a user's (the
+   rebroadcast request's, a relay list's): public destinations only. *)
 let broadcast_events ~net ~clock ~(proxy : (string * int) option) ~(relays : string list) ~(events : Nostr.t list) ~(timeout : float) ~(on_first_accept : Nostr.t -> unit) : result =
   let per_eid : (string, int) Hashtbl.t = Hashtbl.create 128 and sends = ref 0 and duplicates = ref 0 and relays_done = ref 0 in
   let by_id = Hashtbl.create 128 in
@@ -66,7 +67,7 @@ let broadcast_events ~net ~clock ~(proxy : (string * int) option) ~(relays : str
                  | None -> ()
                  | Some (tls, host, port, path) ->
                      Switch.run (fun csw ->
-                         let ws = Ws_client.connect ~tls ?proxy ~sw:csw ~net ~clock ~host ~port ~path () in
+                         let ws = Ws_client.connect ~tls ?proxy ~public_only:true ~sw:csw ~net ~clock ~host ~port ~path () in
                          Fiber.both
                            (fun () ->
                              List.iter

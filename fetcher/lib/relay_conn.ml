@@ -13,6 +13,7 @@ type t = {
   url : string;
   parsed : (bool * string * int * string) option; (* tls, host, port, path *)
   use_proxy : bool;
+  public_only : bool; (* not one of the operator's extra_relays / no_proxy_relays: the url is from a list or an event *)
   mutable since : int;
   mutable saved_since : int;
   mutable last_save : float;
@@ -34,7 +35,7 @@ type item = { line : string; ev : Yojson.Safe.t option; (* the EVENT's event obj
 let create ~(cfg : Config.t) ~(since : int) (url : string) : t =
   let host, root = Relay_url.host_key url in
   let filtered = cfg.req_kinds <> None && not (List.mem host cfg.req_kinds_exempt_hosts) in
-  { url; parsed = Relay_broadcast.parse_relay_url url; use_proxy = not (List.mem url cfg.no_proxy_relays); since; saved_since = since; last_save = 0.0; delay = cfg.base_delay_s; waiting_delay = false; connected = false;
+  { url; parsed = Relay_broadcast.parse_relay_url url; use_proxy = not (List.mem url cfg.no_proxy_relays); public_only = not (List.mem url cfg.extra_relays || List.mem url cfg.no_proxy_relays); since; saved_since = since; last_save = 0.0; delay = cfg.base_delay_s; waiting_delay = false; connected = false;
     message_count = 0; exception_count = 0; last_exception = ""; last_connected_at = 0.0; host; root; filtered; firsts = 0 }
 
 let subid_chars = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -126,7 +127,7 @@ let run ~(cfg : Config.t) ~(stats : Stats.t) ~(dedup : Dedup.t) ~net ~clock ~(st
                  if limited then Eio.Semaphore.acquire connect_sem;
                  Stats.incr stats.connecting;
                  Fun.protect ~finally:(fun () -> Stats.decr stats.connecting; if limited then Eio.Semaphore.release connect_sem) (fun () ->
-                     match Eio.Time.with_timeout clock cfg.timeout_s (fun () -> Ok (Ws_client.connect ~tls ?proxy ~sw ~net ~clock ~host ~port ~path ())) with
+                     match Eio.Time.with_timeout clock cfg.timeout_s (fun () -> Ok (Ws_client.connect ~tls ?proxy ~public_only:t.public_only ~sw ~net ~clock ~host ~port ~path ())) with
                      | Ok ws -> ws
                      | Error `Timeout -> raise Connect_timeout)
                in

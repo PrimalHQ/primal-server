@@ -160,3 +160,22 @@ let resolve_v4 ~net ~clock ~sw (host : string) : (Ipaddr.V4.t, [> `Msg of string
       match query `Udp with
       | Error (`Msg m) when m = "Truncated UDP response" -> query `Tcp
       | r -> r)
+
+(* Every IPv4 address of [host] (its whole A record set), for a caller that vets them all
+   (Http.resolve_public). *)
+let resolve_v4_all ~net ~clock ~sw (host : string) : (Ipaddr.V4.t list, [> `Msg of string ]) result =
+  let stack =
+    { Transport.net = (net :> net_t); clock = (clock :> clock_t); sw }
+  in
+  match Result.bind (Domain_name.of_string host) Domain_name.host with
+  | Error _ -> Error (`Msg ("dns: not a hostname: " ^ host))
+  | Ok h -> (
+      let ns = system_nameservers () in
+      let query proto =
+        Result.map
+          (fun (_ttl, ips) -> Ipaddr.V4.Set.elements ips)
+          (getaddrinfo (create ~nameservers:(proto, ns) ~timeout:timeout_ns stack) Dns.Rr_map.A h)
+      in
+      match query `Udp with
+      | Error (`Msg m) when m = "Truncated UDP response" -> query `Tcp
+      | r -> r)

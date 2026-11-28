@@ -61,13 +61,28 @@ let base64_encode (s : string) : string =
 
 exception Handshake_failed of string
 
+(* [host], [path] and the extra headers are written into the handshake request as they are, so
+   whatever the caller, none of them may carry a control character (CR and LF would start a
+   header or a request of the sender's choice), and [host] and [path] no space either. *)
+let request_safe ~(host : string) ~(path : string) ~(headers : (string * string) list) : bool =
+  let ctl c = Char.code c < 0x20 || Char.code c = 0x7f in
+  let token s = s <> "" && not (String.exists (fun c -> ctl c || c = ' ') s) in
+  token host && token path
+  && List.for_all (fun (k, v) -> token k && (not (String.contains k ':')) && not (String.exists ctl v)) headers
+
 (* ?headers appends extra handshake headers (e.g. Sec-WebSocket-Protocol). ?proxy is a SOCKS5
-   (host, port). The TCP/SOCKS/TLS setup is unbounded here; callers wrap [connect] in
-   Eio.Time.with_timeout. *)
-let connect ?(headers : (string * string) list = []) ?(tls = false) ?proxy ~sw
+   (host, port). ~public_only:true when [host] comes from untrusted input (a relay URL from a
+   client or an event): public destinations only, Http.two_way_public. The TCP/SOCKS/TLS setup is
+   unbounded here; callers wrap [connect] in Eio.Time.with_timeout. *)
+let connect ?(headers : (string * string) list = []) ?(tls = false) ?proxy ?(public_only = false) ~sw
     ~(net : _ Eio.Net.t) ~(clock : float Eio.Time.clock_ty Eio.Std.r) ~(host : string)
     ~(port : int) ~(path : string) () : t =
-  let tcp = Http.two_way_of_proxy ~sw ~net ~clock ~proxy ~host ~port in
+  if not (request_safe ~host ~path ~headers) then
+    raise (Handshake_failed "websocket: control character or space in the host, path or headers");
+  let tcp =
+    if public_only then Http.two_way_public ~sw ~net ~clock ~proxy ~host ~port
+    else Http.two_way_of_proxy ~sw ~net ~clock ~proxy ~host ~port
+  in
   let flow =
     if tls then Http.tls_wrap ~host tcp (* TLS needs the closeable TCP flow *)
     else (tcp :> Eio.Flow.two_way_ty Eio.Std.r)

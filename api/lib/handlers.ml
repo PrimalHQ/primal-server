@@ -3829,7 +3829,8 @@ let import_poll_vote_event (ctx : ctx) (kw : Kw.t) : outcome =
 let relay_event_payload (event_json : string) = Printf.sprintf "[\"EVENT\",%s]" event_json
 
 (* app_ext.jl broadcast_event_to_relays_async: every relay concurrently; returns as soon as one relay
-   accepts the event, or after [timeout], with the replies received so far as (url, reply) *)
+   accepts the event, or after [timeout], with the replies received so far as (url, reply). The
+   relay URLs come from the request or from a user's relay list: public destinations only. *)
 let broadcast_to_relays (ctx : ctx) ~(relays : string list) ~(timeout : float) (event_json : string) : (string * string) list =
   match !net_ref with
   | None -> []
@@ -3840,7 +3841,7 @@ let broadcast_to_relays (ctx : ctx) ~(relays : string list) ~(timeout : float) (
           List.iter
             (fun url ->
               Eio.Std.Fiber.fork_daemon ~sw (fun () ->
-                  let r = Relay_broadcast.send_one ~net ~clock:ctx.clock ?proxy:ctx.cfg.relay_proxy ~timeout ~url (relay_event_payload event_json) in
+                  let r = Relay_broadcast.send_one ~net ~clock:ctx.clock ?proxy:ctx.cfg.relay_proxy ~public_only:true ~timeout ~url (relay_event_payload event_json) in
                   (match r.Relay_broadcast.reply with Some m -> res := (url, m) :: !res | None -> ());
                   if Relay_broadcast.accepted r && not (Eio.Std.Promise.is_resolved accepted) then Eio.Std.Promise.resolve resolve ();
                   `Stop_daemon))

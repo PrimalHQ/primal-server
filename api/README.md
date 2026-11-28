@@ -106,7 +106,10 @@ Behaviour worth knowing:
 - `search` (and the `search` spec of `mega_feed_directive`) answers `NOTICE "error"`: Julia
   forwarded it to a separate search node, which no longer exists.
 - `broadcast_events` / `broadcast_reply` publish to every relay concurrently (through `relay_proxy`)
-  and answer when one relay accepts, or after 15 s, with the replies received so far.
+  and answer when one relay accepts, or after 15 s, with the replies received so far. A relay URL
+  that is malformed (control characters, spaces, over 2048 bytes) or does not lead to a public
+  address (an internal IP literal, `localhost`; without a proxy also a name resolving to an
+  internal address) is not connected to.
 - `dvm_feed` answers a non-personalized feed from the DVM results already in the cache DB
   (`usecache`, default true); otherwise it sends a NIP-90 job request
   (kind 5300, signed with `dvm_requester_seckey`) to `dvm_relays` plus the handler's relay and waits

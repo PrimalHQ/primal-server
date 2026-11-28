@@ -207,7 +207,7 @@ let handle_request ~(cfg : Config.t) ~net ~clock ~ctx ~(keyed : keyed list) ~(ba
               log "dry run: %s for %s (user %s): %d ids, would send %s to %d relays: %s" k.f.id (Nostr.id_hex e) (Hex_util.encode !user_pubkey) (List.length ids)
                 (Nostr.id_hex result) (List.length relays) result.Nostr.content
             else
-              let rs = Relay_broadcast.broadcast ~net ~clock ?proxy:cfg.relay_proxy ~timeout:15.0 ~relays (Nostr.to_string result) in
+              let rs = Relay_broadcast.broadcast ~net ~clock ?proxy:cfg.relay_proxy ~public_only:true ~trusted:base_relays ~timeout:15.0 ~relays (Nostr.to_string result) in
               log "%s: request %s, %d ids, accepted by %d/%d relays" k.f.id (Nostr.id_hex e) (List.length ids) (Relay_broadcast.accepted_count rs) (List.length relays))
   end
 

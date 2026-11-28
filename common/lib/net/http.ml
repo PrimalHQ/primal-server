@@ -82,6 +82,59 @@ let is_public_ip (ip : Eio.Net.Ipaddr.v4v6) : bool =
   | 16 -> b 0 land 0xe0 = 0x20 && not (b 0 = 0x20 && b 1 = 0x01 && b 2 = 0x0d && b 3 = 0xb8)
   | _ -> false
 
+(* {1 Public destinations only} — for a host that comes from untrusted input (a relay URL sent by
+   a client or found in an event), see [two_way_public]. *)
+
+(* The part that needs no resolution: an IP literal (IPv6 ones with or without the URL's brackets)
+   must be a public address; anything else must read as a host name (so nothing a resolver
+   could take for an address in another spelling: 127.1, 0x7f000001, a zone id), with a last label
+   that can be a top-level domain (not starting with a digit), and not localhost or under it. *)
+let public_host (host : string) : bool =
+  match Ipaddr.of_string host with
+  | Ok ip -> is_public_ip (Eio.Net.Ipaddr.of_raw (Ipaddr.to_octets ip))
+  | Error _ ->
+      let h = String.lowercase_ascii host in
+      let h = if String.ends_with ~suffix:"." h then String.sub h 0 (String.length h - 1) else h in
+      let last = match String.rindex_opt h '.' with Some i -> String.sub h (i + 1) (String.length h - i - 1) | None -> h in
+      String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' -> true | _ -> false) h
+      && last <> ""
+      && (not (last.[0] >= '0' && last.[0] <= '9'))
+      && last <> "localhost"
+
+(* [addrs] are all the addresses a name resolved to: the one to connect to, if every one of them
+   is public (a name with a public and a private record is refused, whichever comes first). *)
+let public_address (addrs : Eio.Net.Ipaddr.v4v6 list) : Eio.Net.Ipaddr.v4v6 option =
+  match addrs with a :: _ when List.for_all is_public_ip addrs -> Some a | _ -> None
+
+let not_public host = failwith (Printf.sprintf "http: %s: not a public address" host)
+
+(* [resolve] for a direct connection to public destinations only: the address returned is the
+   one that was checked, so the caller connects to it and nothing is resolved a second time. Its
+   own cache (the names are untrusted input, so it is bounded), same lifetime as [resolve]'s. *)
+let public_cache : (string, Eio.Net.Ipaddr.v4v6 * float) Hashtbl.t = Hashtbl.create 64
+let public_cache_max = 4096
+
+let resolve_public ~net ~clock ~sw ~host ~port : Eio.Net.Sockaddr.stream =
+  if not (public_host host) then not_public host;
+  match Ipaddr.of_string host with
+  | Ok ip -> `Tcp (Eio.Net.Ipaddr.of_raw (Ipaddr.to_octets ip), port)
+  | Error _ -> (
+      let now = Unix.gettimeofday () in
+      let cached = Mutex.protect dns_mutex (fun () -> match Hashtbl.find_opt public_cache host with Some (ip, exp) when exp > now -> Some ip | _ -> None) in
+      match cached with
+      | Some ip -> `Tcp (ip, port)
+      | None -> (
+          match Dns_eio.resolve_v4_all ~net ~clock ~sw host with
+          | Ok ips -> (
+              match public_address (List.map (fun ip -> Eio.Net.Ipaddr.of_raw (Ipaddr.V4.to_octets ip)) ips) with
+              | Some eip ->
+                  Mutex.protect dns_mutex (fun () ->
+                      if Hashtbl.length public_cache >= public_cache_max then Hashtbl.reset public_cache;
+                      Hashtbl.replace public_cache host (eip, now +. dns_ttl));
+                  `Tcp (eip, port)
+              | None -> not_public host)
+          | Error (`Msg m) -> failwith (Printf.sprintf "http: cannot resolve %s:%d: %s" host port m)))
+
 (* De-chunk an HTTP/1.1 chunked body. *)
 let dechunk (s : string) : string =
   let buf = Buffer.create (String.length s) in
@@ -135,6 +188,22 @@ let two_way_of_proxy ~sw ~net ~clock ~proxy ~host ~port : conn =
   | None ->
       Phases.phase "https:dns";
       let addr = resolve ~net ~clock ~sw ~host ~port in
+      Phases.phase "https:connect";
+      (Eio.Net.connect ~sw net addr :> conn)
+
+(* [two_way_of_proxy] to public destinations only, for a [host] from untrusted input: an IP
+   literal must be a public address and localhost names are refused, with or without a proxy
+   ([public_host]); without one the name is resolved here, every address it has must be public,
+   and the connection goes to the address that was checked ([resolve_public]; TLS and the Host
+   header still carry the name). A SOCKS proxy resolves names itself: it has to be one that cannot
+   reach internal networks. Raises Failure for a refused host. *)
+let two_way_public ~sw ~net ~clock ~proxy ~host ~port : conn =
+  if not (public_host host) then not_public host;
+  match proxy with
+  | Some _ -> two_way_of_proxy ~sw ~net ~clock ~proxy ~host ~port
+  | None ->
+      Phases.phase "https:dns";
+      let addr = resolve_public ~net ~clock ~sw ~host ~port in
       Phases.phase "https:connect";
       (Eio.Net.connect ~sw net addr :> conn)
 

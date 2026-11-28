@@ -242,8 +242,9 @@ Requests are served one at a time. For each event:
    - `zap_receipts`;
    - `poll_stats`/`poll_user_votes` (with `poll_vote_import_enabled`);
    - `event_mentions`;
-4. for kind 1, the `root`/`reply` targets are sent in the background to the author's relays,
-   through `proxy`, with `relay_broadcast_timeout` per relay.
+4. for kind 1, the `root`/`reply` targets are sent in the background to the author's relays
+   (public addresses only, see `common/README.md`), through `proxy`, with `relay_broadcast_timeout`
+   per relay.
 
 ## Event syncer
 

@@ -128,7 +128,7 @@ let run_checks ~(cfg : Config.t) ~(backoff : Backoff.t) ~net ~clock ~(pool : Pos
           Dvm_client.job_request ~seckey:cfg.dvm_requester_seckey ~dvm_pubkey:h.dvm_pubkey ~relays ~user:(if h.personalized then Some cfg.dvm_requester_pubkey else None) ~now:(Utils.current_time ())
         in
         let t0 = Unix.gettimeofday () in
-        let r = Dvm_client.request ~net ~clock ?proxy:cfg.relay_proxy ~relays ~jobreq ~timeout:cfg.dvm_timeout_s () in
+        let r = Dvm_client.request ~net ~clock ?proxy:cfg.relay_proxy ~public_only:true ~trusted:cfg.dvm_relays ~relays ~jobreq ~timeout:cfg.dvm_timeout_s () in
         if cfg.dvm_log then log "%s %s %s %.1fs" (Hex_util.encode h.dvm_pubkey) h.dvm_id (match r with Ok _ -> "+" | Error _ -> "X") (Unix.gettimeofday () -. t0);
         (match r with Ok _ -> Backoff.succeeded backoff key | Error _ -> Backoff.failed backoff ~now:(Unix.gettimeofday ()) key);
         Postgres.use pool (fun dbh ->

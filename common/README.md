@@ -27,6 +27,17 @@ tag `julia-final`.
 downloads): it rejects private, loopback, link-local, CGNAT, documentation, multicast and reserved
 addresses.
 
+Relay URLs from untrusted input (a client's request, an event): `Relay_broadcast.parse_relay_url`
+refuses a URL with a control character or a space, one over 2048 bytes, and a host that is not a
+host name, an IPv4 address or a bracketed IPv6 address; `Ws_client.connect` refuses control
+characters in the host, path and extra headers from any caller. `~public_only:true` (on
+`Ws_client.connect`, `Relay_broadcast.send_one` / `broadcast`, `Dvm_client.request`; off by
+default, so connections to the operator's own relays and services are unaffected) connects through
+`Http.two_way_public`: an IP literal must be a public address, `localhost` names are refused, and
+without a proxy the name is resolved once, all its addresses must be public, and the connection
+goes to the checked address. With a SOCKS proxy the proxy resolves the name, so the proxy itself
+must not be able to reach internal networks.
+
 ## Build and test
 
 The repo is one dune workspace (`dune-workspace` at the repo root); `_build/` is at the root. The flake in

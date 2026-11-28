@@ -124,7 +124,8 @@ its own connection without a statement timeout.
 
 Every `dvm_check_period_s`, for each content-discovery DVM (a kind-31990 handler with a `k` tag of
 5300 seen in the last 90 days): a NIP-90 job request signed with `dvm_requester_seckey` is sent to
-`dvm_relays` plus the relay the handler was seen on, through `relay_proxy`, waiting up to
+`dvm_relays` plus the relay the handler was seen on (a hint from the handler's event: connected at
+a public address only, see `common/README.md`), through `relay_proxy`, waiting up to
 `dvm_timeout_s`; personalized DVMs get `dvm_requester_pubkey` as the user. Up to `dvm_parallel`
 checks run at once; with `dvm_randomized_delays` each waits a random 0-80 % of the period first.
 `dvm_feeds` is upserted per (pubkey, identifier): the ids of the first 20 notes/articles of the
@@ -157,7 +158,7 @@ its pubkey is stable for a given salt. With the salt `null` the role does not st
   (tags `e`, `p`, `request`, `status success`; content the `["e", id]` list) holding the kind
   1/30023 ids of the API's `mega_feed_directive {spec, user_pubkey, limit 50}`, run in-process, in
   feed order. The user is the request's `param user` when given, else its author. The result goes
-  to `dvm_provider_relays` plus the request's `relays` tag.
+  to `dvm_provider_relays` plus the request's `relays` tag (those at public addresses only).
 - `dvm_provider_dry_run` logs the announcements and answers and publishes or records nothing.
 - Verified-only feeds are not supported: an active one stops the daemon at start.
 
@@ -178,7 +179,8 @@ host per `pg_listener_rate_limit_s` (in memory), and only when `live_feed_is_hid
 Every second, each membership `event_rebroadcasting` row that is started and not finished (up to 8
 at a time) gets its next batch: up to 100 of the user's events since `event_created_at` (the
 requested `kinds`; replaceable and parameterized-replaceable kinds collapsed to the latest), sent to
-`target_relays` through `relay_proxy`, one connection per relay, 10 events/s. A batch is done when
+`target_relays` (the user's: public addresses only) through `relay_proxy`, one connection per relay,
+10 events/s. A batch is done when
 every event has an `OK` from some relay, or after 30 s. The row gets `event_idx_intermediate` as
 events are first acknowledged, `last_batch_status` (a JSON summary), and, when the batch succeeded,
 the new `event_created_at`, `event_idx` and `batchhash`. A batch identical to the previous one (same

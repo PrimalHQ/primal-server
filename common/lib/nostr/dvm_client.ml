@@ -15,8 +15,11 @@ let job_request ~(seckey : string) ~(dvm_pubkey : string) ~(relays : string list
   in
   Nostr.create ~seckey ~created_at:now ~kind:5300 ~tags ~content:""
 
-(* Ok: the result's referenced event ids (hex); Error: a 7000 error status or "timeout" *)
-let request ~net ~clock ?proxy ~(relays : string list) ~(jobreq : Nostr.t) ~(timeout : float) () : (string list, string) result =
+(* Ok: the result's referenced event ids (hex); Error: a 7000 error status or "timeout". With
+   ~public_only:true every relay but the [trusted] ones (the operator's own, from the
+   configuration) is connected at public destinations only (Ws_client.connect): for relay hints
+   taken from events. *)
+let request ~net ~clock ?proxy ?(public_only = false) ?(trusted = []) ~(relays : string list) ~(jobreq : Nostr.t) ~(timeout : float) () : (string list, string) result =
   let result, resolve = Promise.create () in
   let resolve_once v = if not (Promise.is_resolved result) then Promise.resolve resolve v in
   let sub = Printf.sprintf {|["REQ","dvm",{"limit":10,"kinds":[6300,7000],"#e":["%s"]}]|} (Nostr.id_hex jobreq) in
@@ -31,7 +34,7 @@ let request ~net ~clock ?proxy ~(relays : string list) ~(jobreq : Nostr.t) ~(tim
                  | None -> ()
                  | Some (tls, host, port, path) ->
                      Switch.run (fun csw ->
-                         let ws = Ws_client.connect ~tls ?proxy ~sw:csw ~net ~clock ~host ~port ~path () in
+                         let ws = Ws_client.connect ~tls ?proxy ~public_only:(public_only && not (List.mem url trusted)) ~sw:csw ~net ~clock ~host ~port ~path () in
                          Ws_client.send_text ws sub;
                          Ws_client.send_text ws ev;
                          let rec loop () =
