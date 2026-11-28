@@ -256,6 +256,89 @@ let test_http_request_body () =
       Alcotest.(check bool) (Printf.sprintf "request, %d bytes" size) true (!got = expected))
     [ 0; 5; Http.large_body; Http.large_body + 1; 3 * Http.large_body ]
 
+(* Http.request / https_get with ~public_only (URLs from untrusted input): a URL that does not
+   lead to a public destination is not fetched, directly or in front of the proxy, and neither is
+   a redirect to one. [internal] stands for a service of the local network; the proxy is a SOCKS5
+   stub that records each CONNECT and answers the request itself. *)
+let test_http_public_only () =
+  let open Eio.Std in
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env and net = Eio.Stdenv.net env in
+  Switch.run @@ fun sw ->
+  let listen () =
+    let sock = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+    (sock, match Eio.Net.listening_addr sock with `Tcp (_, p) -> p | _ -> assert false)
+  in
+  let secret = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret" in
+  let internal, iport = listen () in
+  let internal_hits = ref 0 in
+  Fiber.fork_daemon ~sw (fun () ->
+      while true do
+        Eio.Net.accept_fork ~sw internal ~on_error:ignore (fun flow _ ->
+            incr internal_hits;
+            let r = Eio.Buf_read.of_flow ~max_size:65536 flow in
+            let rec head () = if Eio.Buf_read.line r <> "" then head () in
+            head ();
+            Eio.Flow.copy_string secret flow)
+      done;
+      `Stop_daemon);
+  let proxy_sock, pport = listen () in
+  let connects = ref [] in
+  Fiber.fork_daemon ~sw (fun () ->
+      while true do
+        Eio.Net.accept_fork ~sw proxy_sock ~on_error:ignore (fun flow _ ->
+            let r = Eio.Buf_read.of_flow ~max_size:65536 flow in
+            ignore (Eio.Buf_read.take 3 r);
+            Eio.Flow.copy_string "\x05\x00" flow;
+            ignore (Eio.Buf_read.take 4 r);
+            let host = Eio.Buf_read.take (Char.code (Eio.Buf_read.any_char r)) r in
+            ignore (Eio.Buf_read.take 2 r);
+            connects := host :: !connects;
+            Eio.Flow.copy_string "\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00" flow;
+            let rec head () = if Eio.Buf_read.line r <> "" then head () in
+            head ();
+            (* a public name answers with a redirect to the internal service; the internal address,
+               if the proxy is asked for it, with the service's answer *)
+            Eio.Flow.copy_string
+              (if host = "127.0.0.1" then secret else Printf.sprintf "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" iport)
+              flow)
+      done;
+      `Stop_daemon);
+  let proxy = ("127.0.0.1", pport) in
+  let get ?proxy ?public_only url = Option.map (fun (r : Http.response) -> (r.status, r.body)) (Http.request ~net ~clock ?proxy ?public_only ~timeout:5.0 url) in
+  let answer = Alcotest.(option (pair int string)) in
+  let untouched name = Eio.Time.sleep clock 0.02; Alcotest.(check (pair int (list string))) name (0, []) (!internal_hits, !connects) in
+  let here = Printf.sprintf "http://127.0.0.1:%d/secret" iport in
+  (* direct: loopback, the local network, link-local, this host's names, addresses in other spellings *)
+  List.iter
+    (fun url -> Alcotest.check answer ("direct: " ^ url) None (get ~public_only:true url))
+    [ here; Printf.sprintf "http://localhost:%d/secret" iport; Printf.sprintf "http://x.localhost:%d/" iport; "http://192.168.1.20/"; "http://10.0.0.1:8080/x"; "http://172.16.0.1/";
+      "http://169.254.169.254/latest/meta-data/"; "http://100.64.0.1/"; "http://0.0.0.0/"; Printf.sprintf "http://2130706433:%d/" iport; Printf.sprintf "http://0x7f000001:%d/" iport;
+      Printf.sprintf "http://127.1:%d/" iport; Printf.sprintf "http://user@127.0.0.1:%d/" iport; "http://[::1]/" ];
+  untouched "direct: nothing was connected to";
+  (* in front of the proxy: the same hosts never reach it, nor does a URL that would add to the
+     request line *)
+  List.iter
+    (fun url -> Alcotest.check answer ("proxy: " ^ url) None (get ~proxy ~public_only:true url))
+    [ here; "http://localhost/"; "http://192.168.1.20/"; "http://169.254.169.254/"; "http://public.example/a HTTP/1.1\r\nX-A: b"; "http://public.example/a\tb"; "http://public.example:0/"; "http://public.example:70000/" ];
+  untouched "proxy: nothing was connected to";
+  let u = { Http.scheme = "https"; host = "127.0.0.1"; port = iport; path = "/secret" } in
+  List.iter
+    (fun (name, u, proxy) -> Alcotest.(check (option string)) ("https_get: " ^ name) None (Http.https_get ~net ~clock ?proxy ~public_only:true ~timeout:5.0 u))
+    [ ("loopback", u, None); ("localhost", { u with host = "localhost" }, None); ("local network", { u with host = "192.168.1.20" }, None); ("loopback, proxy", u, Some proxy);
+      ("path", { u with host = "public.example"; path = "/a b" }, Some proxy) ];
+  untouched "https_get: nothing was connected to";
+  (* a public name goes to the proxy; its redirect to the internal service is not followed *)
+  Alcotest.check answer "redirect to an internal address" None (get ~proxy ~public_only:true "http://public.example/page");
+  Eio.Time.sleep clock 0.02;
+  Alcotest.(check (pair int (list string))) "one CONNECT, for the public name" (0, [ "public.example" ]) (!internal_hits, !connects);
+  (* off by default (the daemons' own requests): the same redirect is followed, the service reached *)
+  connects := [];
+  Alcotest.check answer "guard off: the redirect is followed" (Some (200, "secret")) (get ~proxy "http://public.example/page");
+  Alcotest.(check (list string)) "two CONNECTs" [ "127.0.0.1"; "public.example" ] !connects;
+  Alcotest.check answer "guard off, direct" (Some (200, "secret")) (get here);
+  Alcotest.(check int) "the internal service was reached" 1 !internal_hits
+
 let test_procinfo () =
   Alcotest.(check string) "hms" "01:01:05" (Procinfo.fmt_hms 3665);
   Alcotest.(check string) "bytes K" "1K" (Procinfo.fmt_bytes 1024);
@@ -466,7 +549,7 @@ let () =
       ( "relay_broadcast",
         [ Alcotest.test_case "parse url" `Quick test_relay_url; Alcotest.test_case "untrusted url" `Quick test_relay_url_untrusted; Alcotest.test_case "request safe" `Quick test_ws_request_safe;
           Alcotest.test_case "public host" `Quick test_public_host; Alcotest.test_case "public only" `Quick test_public_only_connect ] );
-      ("http", [ Alcotest.test_case "request body" `Quick test_http_request_body ]);
+      ("http", [ Alcotest.test_case "request body" `Quick test_http_request_body; Alcotest.test_case "public only" `Quick test_http_public_only ]);
       ("s3", [ Alcotest.test_case "sigv4 presign" `Quick test_s3_presign ]);
       ("langid", [ Alcotest.test_case "detect" `Quick test_langid ]);
       ("phases", [ Alcotest.test_case "slots" `Quick test_phases ]);

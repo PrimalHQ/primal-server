@@ -38,6 +38,11 @@ without a proxy the name is resolved once, all its addresses must be public, and
 goes to the checked address. With a SOCKS proxy the proxy resolves the name, so the proxy itself
 must not be able to reach internal networks.
 
+The same rule for http(s) URLs from untrusted input: `Http.request ~public_only:true` (every hop,
+each redirect included; a refused hop ends the request) and `Http.https_get ~public_only:true`,
+which also refuse a path with a control character or a space. Used by the importer's LNURL fetch,
+the API's link preview and the Blossom role's `/mirror`.
+
 ## Build and test
 
 The repo is one dune workspace (`dune-workspace` at the repo root); `_build/` is at the root. The flake in

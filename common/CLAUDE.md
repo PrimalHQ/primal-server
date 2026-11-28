@@ -23,6 +23,7 @@ Shared library (`primal_common`) for all Primal OCaml daemons; `README.md` has t
   `Mirage_crypto_rng_unix.use_default ()` per domain; Postgres connections and Eio sockets are domain-bound;
   `MALLOC_ARENA_MAX=2` halves RSS; DNS lookups go through the cache in `Http.resolve`.
 - Outbound connections whose target comes from untrusted input must go through a proxy or check
-  `Http.is_public_ip` on every hop. WebSocket ones (relay URLs from clients and events) pass
+  `Http.is_public_ip` on every hop. WebSocket ones (relay URLs from clients and events) and
+  `Http.request` / `Http.https_get` ones (LNURL endpoints, links to preview, mirrored URLs) pass
   `~public_only:true` in both cases (`Http.two_way_public`).
 - This repo is public: no deployment details (hosts, IPs, internal ports, paths) in files or commit messages.

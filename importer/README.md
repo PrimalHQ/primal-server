@@ -153,8 +153,9 @@ domains:
 
 - **Check:** the URL comes from the zapped user's kind-0 (`lud16` `name@domain` →
   `https://domain/.well-known/lnurlp/name`, else `lud06`). It is fetched through `proxy` (SOCKS5,
-  the proxy resolves the host), 10 s limit, fetches over 5 s logged. Verified if the response's
-  `nostrPubkey` is the receipt's author.
+  the proxy resolves the host) or, without one, directly, and in both cases only at a public
+  address (see `common/README.md`; no redirect is followed), 10 s limit, fetches over 5 s logged.
+  Verified if the response's `nostrPubkey` is the receipt's author.
 - **Cache:** answers 1 h, failures and answers without a pubkey 10 min; a host is skipped for 5 min
   after 3 consecutive failures.
 - **Outcomes:** deferred (no kind-0 yet, fetch failed, host skipped) is retried after 90 s, 7 min,

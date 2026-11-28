@@ -207,6 +207,16 @@ let two_way_public ~sw ~net ~clock ~proxy ~host ~port : conn =
       Phases.phase "https:connect";
       (Eio.Net.connect ~sw net addr :> conn)
 
+(* One hop of an http(s) request, [~public_only:true] when the URL comes from untrusted input (a
+   user's LNURL endpoint, a link to preview, a Location answered to either): [two_way_public], and
+   since [u.path] is written into the request line as it is, no control character or space in it,
+   and a real port. *)
+let two_way_of_url ~public_only ~sw ~net ~clock ~proxy (u : url) : conn =
+  if not public_only then two_way_of_proxy ~sw ~net ~clock ~proxy ~host:u.host ~port:u.port
+  else if u.port < 1 || u.port > 65535 || u.path = "" || String.exists (fun c -> Char.code c < 0x21 || Char.code c = 0x7f) u.path then
+    failwith (Printf.sprintf "http: %s: not a plain url" u.host)
+  else two_way_public ~sw ~net ~clock ~proxy ~host:u.host ~port:u.port
+
 (* Wrap a connected TCP flow in a TLS client session for [host] (SNI + system CA bundle).
    Requires Mirage_crypto_rng_unix.use_default () once per domain before the first call. Shared
    with Ws_client for wss://. *)
@@ -236,20 +246,21 @@ let tls_wrap ~(host : string) (tcp : [> Eio.Flow.two_way_ty ] r) : Eio.Flow.two_
   (Tls_eio.client_of_flow cfg ~host:host_dn tcp :> Eio.Flow.two_way_ty r)
 
 (* GET an https URL, returning the response body (best-effort), or None on any failure /
-   timeout. [proxy] is an optional SOCKS5 (host, port).
+   timeout. [proxy] is an optional SOCKS5 (host, port). ~public_only:true for a URL from untrusted
+   input: public destinations only ([two_way_of_url]); no redirect is followed here.
 
    The timeout covers the WHOLE request — DNS, TCP/SOCKS5 connect, TLS handshake, request write
    and response read — not just the body read. A wedged LNURL endpoint once hung every worker
    forever in the TLS handshake because only the read was bounded. DNS goes through Dns_eio (see
    [resolve]), not getaddrinfo, so a hung resolver is bounded by the deadline too. *)
-let https_get ~net ~clock ?proxy ?(timeout = 10.0) (u : url) : string option =
+let https_get ~net ~clock ?proxy ?(public_only = false) ?(timeout = 10.0) (u : url) : string option =
   if u.scheme <> "https" then None
   else
     try
       Switch.run @@ fun sw ->
       let result =
         Eio.Time.with_timeout clock timeout (fun () ->
-            let tcp = two_way_of_proxy ~sw ~net ~clock ~proxy ~host:u.host ~port:u.port in
+            let tcp = two_way_of_url ~public_only ~sw ~net ~clock ~proxy u in
             Phases.phase "https:tls";
             let tls = tls_wrap ~host:u.host tcp in
             let req =
@@ -298,7 +309,10 @@ let plain_request ~net ~clock ?(timeout = 10.0) ?(meth = "GET") ?(body = "") ~ho
   | Error `Timeout -> failwith (Printf.sprintf "http: %s %s:%d%s timed out" meth host port path)
 
 (* {1 General request} — http or https, custom headers, redirects followed (used by the API's
-   link preview and upstream forwarding). Returns None on any failure or timeout. *)
+   link preview and upstream forwarding). Returns None on any failure or timeout.
+   ~public_only:true for a URL from untrusted input: every hop, each redirect included, is
+   connected at a public destination only ([two_way_of_url]), and a hop that is refused ends the
+   request with None. *)
 
 type response = { status : int; resp_headers : (string * string) list; body : string }
 
@@ -341,13 +355,13 @@ let with_accept (headers : (string * string) list) : (string * string) list =
 
 let large_body = 1024 * 1024
 
-let request ~net ~clock ?proxy ?(timeout = 10.0) ?(meth = "GET") ?(headers = []) ?(body = "") ?(max_redirects = 5) (url : string) : response option =
+let request ~net ~clock ?proxy ?(public_only = false) ?(timeout = 10.0) ?(meth = "GET") ?(headers = []) ?(body = "") ?(max_redirects = 5) (url : string) : response option =
   let one (u : url) : response option =
     try
       Switch.run @@ fun sw ->
       match
         Eio.Time.with_timeout clock timeout (fun () ->
-            let tcp = two_way_of_proxy ~sw ~net ~clock ~proxy ~host:u.host ~port:u.port in
+            let tcp = two_way_of_url ~public_only ~sw ~net ~clock ~proxy u in
             let flow = if u.scheme = "https" then tls_wrap ~host:u.host tcp else (tcp :> Eio.Flow.two_way_ty r) in
             let hdrs = ("Host", u.host) :: ("Connection", "close") :: ("Content-Length", string_of_int (String.length body)) :: with_accept headers in
             let head = Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n" meth u.path (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) in

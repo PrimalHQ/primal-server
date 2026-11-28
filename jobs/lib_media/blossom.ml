@@ -336,7 +336,8 @@ let put_handler_ (st : state) (r : HS.req) (path : string) (data : string) : HS.
     let sha256 = sha_of_path (match String.index_opt u.Http.path '?' with Some i -> String.sub u.path 0 i | None -> u.path) in
     let e = check_action st r ~action:"upload" ~x_tag_hash:(Some sha256) in
     log "PUT %s pubkey: %s" (hex sha256) (hex e.pubkey);
-    let data = match Http.request ~net:st.ctx.net ~clock:st.ctx.clock ?proxy:c.proxy ~timeout:300.0 url with Some resp when resp.status >= 200 && resp.status < 300 -> resp.body | _ -> fail 400 "download error" in
+    (* the URL is the client's: public destinations only, every redirect included *)
+    let data = match Http.request ~net:st.ctx.net ~clock:st.ctx.clock ?proxy:c.proxy ~public_only:true ~timeout:300.0 url with Some resp when resp.status >= 200 && resp.status < 300 -> resp.body | _ -> fail 400 "download error" in
     let resp, burl = try import_blob st e data with exn -> log "import_blob: %s" (Printexc.to_string exn); fail 500 "blob import error" in
     (try ignore (schedule_media_processing st ~pubkey_hex:(hex e.pubkey) ~data ~sha256_before:sha256 ~blossom_url:burl) with exn -> log "schedule: %s" (Printexc.to_string exn); fail 500 "scheduling media processing failed");
     (ok_json resp, e)

@@ -328,7 +328,7 @@ to process the `import_upload_3` and `purge_media_` nodes it schedules.
 | `GET /list/<pubkey>` | the caller's own unblocked uploads (`since`/`until` query); hex, npub or nprofile; `list` authorization |
 | `PUT /upload` | stores the body |
 | `PUT /media` | strips metadata first, then stores |
-| `PUT /mirror` | `{"url": ...}`: downloads the URL (through `blossom.proxy`, 300 s) and stores it |
+| `PUT /mirror` | `{"url": ...}`: downloads the URL (through `blossom.proxy`, 300 s; at public addresses only, redirects included) and stores it |
 | `DELETE /<sha256>[.ext]` | `delete` authorization by the uploader; schedules `purge_media_` and waits up to `node_wait_timeout_s` for it |
 
 **Authorization**: `Authorization: Nostr <base64 event>`, a kind-24242 event with a valid

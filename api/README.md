@@ -159,7 +159,7 @@ fills the `Extensions` registry (`lib/extensions.ml`):
 | `POST /collect_metadata` | body: list of hex pubkeys → their kind-0 events |
 | `GET /.well-known/nostr.json?name=` | NIP-05 from the membership DB's verified names |
 | `GET /media-upload?u=`, `GET /media-cache?u=&s=&a=` | 302 to the media URL if it is a known/allowed host, else 404 |
-| `GET /link-preview?u=` | page metadata (title, description, image) fetched through `download_proxies`; empty list = previews disabled |
+| `GET /link-preview?u=` | page metadata (title, description, image) fetched through `download_proxies`, at public addresses only (the URL and every redirect, see `common/README.md`); empty list = previews disabled |
 | `GET /url-shortening?u=`, `GET /url-lookup/<path>` | short URLs under `url_shortening_root_url` (membership DB) and their redirect |
 | `GET /spam` | the curated filter lists |
 | `GET`/`POST /api/suggestions`, `/api/suggestions_2` | suggested accounts from the content-moderation files, with metadata |

@@ -155,6 +155,31 @@ let test_syncer_helpers () =
   Alcotest.(check bool) "blocked kind" false (ES.wanted_kind L.default 29333);
   Alcotest.(check bool) "not allowlisted" false (ES.wanted_kind l 30078)
 
+(* the LNURL endpoint is a user's (lud16 / lud06): one that is not at a public destination is not
+   connected to *)
+let test_lnurl_public_only () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env and net = Eio.Stdenv.net env in
+  Eio.Switch.run @@ fun sw ->
+  let sock = Eio.Net.listen ~sw ~backlog:8 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr sock with `Tcp (_, p) -> p | _ -> assert false in
+  let accepted = ref 0 in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      while true do
+        Eio.Net.accept_fork ~sw sock ~on_error:ignore (fun _ _ -> incr accepted)
+      done;
+      `Stop_daemon);
+  let endpoint content = Option.bind (Primal_importer.Lnurl.build_url content) Http.parse_url in
+  List.iter
+    (fun lud16 ->
+      match endpoint (Yojson.Safe.to_string (`Assoc [ ("lud16", `String lud16) ])) with
+      | None -> ()
+      | Some u -> Alcotest.(check (option string)) lud16 None (Primal_importer.Lnurl.timed_get ~net ~clock ~timeout:5.0 u))
+    [ Printf.sprintf "name@127.0.0.1:%d" port; Printf.sprintf "name@localhost:%d" port; "name@192.168.1.20"; "name@169.254.169.254"; "name@10.0.0.1:8443";
+      Printf.sprintf "a HTTP/1.1\r\nX-A: b@127.0.0.1:%d" port; "a b@public.example" ];
+  Eio.Time.sleep clock 0.05;
+  Alcotest.(check int) "never connected" 0 !accepted
+
 let () =
   Alcotest.run "importer"
     [
@@ -171,4 +196,5 @@ let () =
           Alcotest.test_case "superseded" `Quick test_superseded;
           Alcotest.test_case "syncer helpers" `Quick test_syncer_helpers;
         ] );
+      ("lnurl", [ Alcotest.test_case "public only" `Quick test_lnurl_public_only ]);
     ]

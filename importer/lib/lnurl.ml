@@ -35,11 +35,13 @@ let extract_nostr_pubkey (body : string) : string option =
 
 (* GET the endpoint with fetch accounting: outcome counters on [stats] (ok / fail / timeout —
    a [None] whose elapsed time reached the deadline is counted as a timeout) and a warn line for
-   any fetch slower than 5s, so a degrading LNURL provider is visible before it hurts. *)
+   any fetch slower than 5s, so a degrading LNURL provider is visible before it hurts. The
+   endpoint is the zapped user's (lud16 / lud06): public destinations only, with or without the
+   proxy. *)
 let timed_get ~net ~clock ?proxy ?timeout ?stats (u : Http.url) : string option =
   let deadline = Option.value timeout ~default:10.0 in
   let t0 = Unix.gettimeofday () in
-  let body = Http.https_get ~net ~clock ?proxy ?timeout u in
+  let body = Http.https_get ~net ~clock ?proxy ~public_only:true ?timeout u in
   let dt = Unix.gettimeofday () -. t0 in
   (match stats with
   | Some st -> (

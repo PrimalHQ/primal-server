@@ -297,7 +297,9 @@ let og_page (index_html : string) (m : mels) : string =
 
 (* {1 Link preview} *)
 
-(* Media.fetch_resource_metadata: each download proxy in random order until one yields a title *)
+(* Media.fetch_resource_metadata: each download proxy in random order until one yields a title.
+   The URL is a client's, and so is every Location it leads to: public destinations only, through
+   a proxy and for the direct ("null") entry alike. *)
 let fetch_resource_metadata (ctx : ctx) (url : string) : Link_preview.t =
   match !Handlers.net_ref with
   | None -> Link_preview.empty
@@ -317,7 +319,7 @@ let fetch_resource_metadata (ctx : ctx) (url : string) : Link_preview.t =
             match String.rindex_opt s ':' with Some i -> ( match int_of_string_opt (String.sub s (i + 1) (String.length s - i - 1)) with Some port -> Some (String.sub s 0 i, port) | None -> None) | None -> None
         in
         let get u =
-          match Http.request ~net ~clock:ctx.clock ?proxy ~timeout:10.0 ~headers:[ ("User-Agent", Link_preview.user_agent) ] u with
+          match Http.request ~net ~clock:ctx.clock ?proxy ~public_only:true ~timeout:10.0 ~headers:[ ("User-Agent", Link_preview.user_agent) ] u with
           | Some r when r.Http.status >= 200 && r.status < 300 -> Some r.body
           | _ -> None
         in
