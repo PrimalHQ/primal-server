@@ -207,7 +207,11 @@ claims pending nodes (not started, not finished), oldest first, with
 without a handler are logged and never claimed. Claimed nodes run on `worker_domains` worker
 domains, each with its own DB pools (`worker_pool_size` cache-DB connections, 3 membership). At
 start, the claimed funcs' nodes that are started but unfinished and under 2 days old are reset to
-pending (nodes interrupted by a stop are resumed this way). Every 60 s it logs, per func, pending
+pending (nodes interrupted by a stop are resumed this way), each at most `max_stuck_resets` times
+(counted in the node's `extra.stuck_resets`): a node found that way once more is finished as failed
+(`started N times without finishing; not run again`), its binary cache files are deleted and its
+id is logged, so a node whose run ends the process is not run again at every start. Every 60 s it
+logs, per func, pending
 (last 48 h), running, completed and failed; every `refresh_matview_period_s` it refreshes the
 materialized view `pn_time_for_pubkeys` concurrently, in a transaction without the pool's 30 s
 statement timeout (a day of `processing_nodes` can take longer).
@@ -286,7 +290,10 @@ by 1.5x up to 30 s.
 5. CSAM similarity: the sha256 (with its before/after pair from `media_metadata_stripping`) against
    `media_uploads_media_block_csam`, then the image/video embedding (`ai_host` ports 5013/5014)
    against blocked blobs' `media_embedding` (cosine distance ≤ 0.02). A match purges the blob with
-   every upload of it, and calls the CDN purge hook;
+   every upload of it, and calls the CDN purge hook. The feature servers take their input inside
+   the request, so nothing of 10 MiB (images) or 100 MiB (videos) or more is sent to them: of a
+   larger video the first 20 s are embedded when they are under the limit, a larger image is not
+   embedded (one log line either way); the sha256 check covers every size;
 6. unless blocked: the CDN variants through `import_media_pn` for blobs under 10 MB with extension
    `.jpg`, `.png`, `.gif`, `.mp4`, `.mov` or `.webp`;
 7. if every upload of the blob was blocked or deleted meanwhile, what this import wrote is purged.
@@ -452,6 +459,7 @@ Every key is required unless marked optional.
 | `max_concurrent_per_name` | int | running-node limit per func |
 | `julia_duty_concurrency` | int | running-node limit of `import_upload_3`, `block_media`, `purge_media_` (the funcs the Julia nodes used to run; the key keeps its name) |
 | `refresh_matview_period_s` | number | `pn_time_for_pubkeys` refresh period (usually 600) |
+| `max_stuck_resets` | int, optional | times a node found started and unfinished at start is made pending again before it is finished as failed (default 3; 0 = never run again) |
 | `cloudflare_cache` | object or null | `{zone_id, api_key}` for cache purges |
 | `blossom_hosts` | string list | host names whose URLs `purge_media_` treats as Blossom blobs |
 | `upload_url_root` | string | URL root of the upload copies |

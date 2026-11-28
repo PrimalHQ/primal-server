@@ -226,6 +226,36 @@ let test_public_only_connect () =
   Alcotest.(check bool) "internal relay, guard off" true (failed (send here));
   Alcotest.(check int) "connected" 2 !accepted
 
+(* Http.request sends the same bytes whether the body goes out with the head (small bodies) or
+   after it (large ones) *)
+let test_http_request_body () =
+  let open Eio.Std in
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.clock env and net = Eio.Stdenv.net env in
+  Switch.run @@ fun sw ->
+  let sock = Eio.Net.listen ~sw ~backlog:4 ~reuse_addr:true net (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
+  let port = match Eio.Net.listening_addr sock with `Tcp (_, p) -> p | _ -> assert false in
+  let got = ref "" in
+  Fiber.fork_daemon ~sw (fun () ->
+      while true do
+        Eio.Net.accept_fork ~sw sock ~on_error:ignore (fun flow _ ->
+            let r = Eio.Buf_read.of_flow ~max_size:(8 * 1024 * 1024) flow in
+            let rec head acc = match Eio.Buf_read.line r with "" -> List.rev acc | l -> head (l :: acc) in
+            let lines = head [] in
+            let n = List.fold_left (fun n l -> match String.split_on_char ':' l with [ k; v ] when String.lowercase_ascii k = "content-length" -> int_of_string (String.trim v) | _ -> n) 0 lines in
+            got := String.concat "\r\n" lines ^ "\r\n\r\n" ^ Eio.Buf_read.take n r;
+            Eio.Flow.copy_string "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok" flow)
+      done;
+      `Stop_daemon);
+  List.iter
+    (fun size ->
+      let body = String.init size (fun i -> Char.chr (32 + (i mod 95))) in
+      let r = Http.request ~net ~clock ~meth:"PUT" ~headers:[ ("X-A", "b") ] ~body (Printf.sprintf "http://127.0.0.1:%d/p?q=1" port) in
+      Alcotest.(check (option (pair int string))) (Printf.sprintf "answer, %d bytes" size) (Some (200, "ok")) (Option.map (fun (r : Http.response) -> (r.status, r.body)) r);
+      let expected = Printf.sprintf "PUT /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: %d\r\nX-A: b\r\nAccept: */*\r\n\r\n%s" size body in
+      Alcotest.(check bool) (Printf.sprintf "request, %d bytes" size) true (!got = expected))
+    [ 0; 5; Http.large_body; Http.large_body + 1; 3 * Http.large_body ]
+
 let test_procinfo () =
   Alcotest.(check string) "hms" "01:01:05" (Procinfo.fmt_hms 3665);
   Alcotest.(check string) "bytes K" "1K" (Procinfo.fmt_bytes 1024);
@@ -436,6 +466,7 @@ let () =
       ( "relay_broadcast",
         [ Alcotest.test_case "parse url" `Quick test_relay_url; Alcotest.test_case "untrusted url" `Quick test_relay_url_untrusted; Alcotest.test_case "request safe" `Quick test_ws_request_safe;
           Alcotest.test_case "public host" `Quick test_public_host; Alcotest.test_case "public only" `Quick test_public_only_connect ] );
+      ("http", [ Alcotest.test_case "request body" `Quick test_http_request_body ]);
       ("s3", [ Alcotest.test_case "sigv4 presign" `Quick test_s3_presign ]);
       ("langid", [ Alcotest.test_case "detect" `Quick test_langid ]);
       ("phases", [ Alcotest.test_case "slots" `Quick test_phases ]);

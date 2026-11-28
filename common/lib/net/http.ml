@@ -339,6 +339,8 @@ let urljoin (base : string) (ref_ : string) : string =
 let with_accept (headers : (string * string) list) : (string * string) list =
   if List.exists (fun (k, _) -> String.lowercase_ascii k = "accept") headers then headers else headers @ [ ("Accept", "*/*") ]
 
+let large_body = 1024 * 1024
+
 let request ~net ~clock ?proxy ?(timeout = 10.0) ?(meth = "GET") ?(headers = []) ?(body = "") ?(max_redirects = 5) (url : string) : response option =
   let one (u : url) : response option =
     try
@@ -348,8 +350,14 @@ let request ~net ~clock ?proxy ?(timeout = 10.0) ?(meth = "GET") ?(headers = [])
             let tcp = two_way_of_proxy ~sw ~net ~clock ~proxy ~host:u.host ~port:u.port in
             let flow = if u.scheme = "https" then tls_wrap ~host:u.host tcp else (tcp :> Eio.Flow.two_way_ty r) in
             let hdrs = ("Host", u.host) :: ("Connection", "close") :: ("Content-Length", string_of_int (String.length body)) :: with_accept headers in
-            let req = Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n%s" meth u.path (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) body in
-            Eio.Flow.copy_string req (flow :> _ Eio.Flow.sink);
+            let head = Printf.sprintf "%s %s HTTP/1.1\r\n%s\r\n" meth u.path (String.concat "" (List.map (fun (k, v) -> k ^ ": " ^ v ^ "\r\n") hdrs)) in
+            (* a large body is written after the head instead of being copied into one string with
+               it: building that string held a media upload three more times in memory *)
+            if String.length body > large_body then begin
+              Eio.Flow.copy_string head (flow :> _ Eio.Flow.sink);
+              Eio.Flow.copy_string body (flow :> _ Eio.Flow.sink)
+            end
+            else Eio.Flow.copy_string (head ^ body) (flow :> _ Eio.Flow.sink);
             let r = Eio.Buf_read.of_flow (flow :> _ Eio.Flow.source) ~max_size:(16 * 1024 * 1024) in
             Ok (parse_response (Eio.Buf_read.take_all r)))
       with

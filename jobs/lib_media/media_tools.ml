@@ -235,12 +235,18 @@ let resize_image (ctx : Procgraph.ctx) ?(size = (512, 512)) (data : string) : st
   let r = Proc.run ~proc_mgr:ctx.proc_mgr ~clock:ctx.clock ~timeout:300.0 ~stdin_data:data [ "systemd-run"; "--quiet"; "--scope"; "-p"; "MemoryMax=5G"; "--user"; "magick"; "-"; "-resize"; Printf.sprintf "%dx%d" (fst size) (snd size); "-" ] in
   if r.status = 0 && r.stdout <> "" then Some r.stdout else None
 
-let extract_video_beginning (ctx : Procgraph.ctx) ?(duration = 20) ?(timeout = 15.0) (data : string) : string =
+(* [max_bytes]: a beginning over that size fails instead of being read (the streams are copied, so
+   its size is the video's bitrate times [duration]) *)
+let extract_video_beginning (ctx : Procgraph.ctx) ?(duration = 20) ?(timeout = 15.0) ?max_bytes (data : string) : string =
   Proc.with_tmp_file data (fun fn1 ->
       let fn2 = fn1 ^ "-2.mp4" in
       Fun.protect ~finally:(fun () -> try Sys.remove fn2 with _ -> ()) (fun () ->
           let r = Proc.run ~proc_mgr:ctx.proc_mgr ~clock:ctx.clock ~timeout:(timeout +. 5.0) [ "timeout"; Printf.sprintf "%.0f" timeout; "ffmpeg"; "-v"; "error"; "-i"; fn1; "-t"; string_of_int duration; "-movflags"; "faststart"; "-c"; "copy"; fn2 ] in
-          if r.status = 0 then Pgj.read_file fn2 else Procgraph.fail "extract_video_beginning failed"))
+          if r.status <> 0 then Procgraph.fail "extract_video_beginning failed"
+          else
+            match max_bytes with
+            | Some m when (Unix.stat fn2).Unix.st_size >= m -> Procgraph.fail "extract_video_beginning: the first %d s are %d bytes or more" duration m
+            | _ -> Pgj.read_file fn2))
 
 let size_resolution = function "small" -> (200, 200) | "medium" -> (400, 400) | "large" -> (1000, 1000) | _ -> (0, 0)
 let build_scale_filter (size : string) : string option =
@@ -295,13 +301,20 @@ let post_json (ctx : Procgraph.ctx) ~(timeout : float) (url : string) (body : Pg
   | Some r when r.status >= 200 && r.status < 300 -> ( try Some (Yojson.Safe.from_string r.body) with _ -> None)
   | _ -> None
 
+(* The feature servers get their input as base64 inside the JSON request, which takes several
+   times the input's size in memory here (the base64 text, the JSON text, the request) and again on
+   the AI host: nothing of these sizes or more is ever posted (the limits of the after-upload
+   analysis for what it analyzes). *)
+let max_image_features_bytes = 10 * 1024 * 1024
+let max_video_features_bytes = 100 * 1024 * 1024
+
 (* media_ai.jl image_features / video_features: the embedding vector *)
 let image_features (ctx : Procgraph.ctx) ?(model = "google/vit-base-patch16-384") (data : string) : Pgj.t option =
-  match post_json ctx ~timeout:ctx.cfg.ai_timeout_s (Printf.sprintf "http://%s:5013/features" ctx.cfg.ai_host) (`Assoc [ ("model", `String model); ("pool", `Bool true); ("image", `String (Base64.encode_string data)) ]) with
+  match if String.length data >= max_image_features_bytes then None else post_json ctx ~timeout:ctx.cfg.ai_timeout_s (Printf.sprintf "http://%s:5013/features" ctx.cfg.ai_host) (`Assoc [ ("model", `String model); ("pool", `Bool true); ("image", `String (Base64.encode_string data)) ]) with
   | Some (`Assoc f) when List.assoc_opt "error" f = None -> List.assoc_opt "output" f
   | _ -> None
 
 let video_features (ctx : Procgraph.ctx) ?(model = "google/vivit-b-16x2-kinetics400") (data : string) : Pgj.t option =
-  match post_json ctx ~timeout:ctx.cfg.ai_timeout_s (Printf.sprintf "http://%s:5014/features" ctx.cfg.ai_host) (`Assoc [ ("model", `String model); ("video", `String (Base64.encode_string data)) ]) with
+  match if String.length data >= max_video_features_bytes then None else post_json ctx ~timeout:ctx.cfg.ai_timeout_s (Printf.sprintf "http://%s:5014/features" ctx.cfg.ai_host) (`Assoc [ ("model", `String model); ("video", `String (Base64.encode_string data)) ]) with
   | Some (`Assoc f) when List.assoc_opt "error" f = None -> List.assoc_opt "output" f
   | _ -> None

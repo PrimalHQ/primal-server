@@ -1,6 +1,7 @@
 (* Ported from processing_graph_execution_scheduler.rs + .jl: every [scheduler_period_s], for
    every func this executor handles, claim pending nodes (oldest first) up to the func's
-   concurrency; stuck nodes (started, unfinished, under 2 days old) reset at start; stats every 60 s;
+   concurrency; stuck nodes (started, unfinished, under 2 days old) reset at start, each at most
+   [max_stuck_resets] times (Procgraph.reset_stuck); stats every 60 s;
    `refresh materialized view concurrently pn_time_for_pubkeys` every [refresh_matview_period_s].
 
    Execution happens on [cfg.worker_domains] worker domains (the Rust executor ran on a
@@ -21,7 +22,12 @@ let run (ctx : ctx) ~(stop : unit Promise.t) : unit =
   let funcs = List.filter (fun f -> find_handler ~mod_:"" ~func:f <> None) cfg.execute_funcs in
   let skipped = List.filter (fun f -> find_handler ~mod_:"" ~func:f = None) cfg.execute_funcs in
   if skipped <> [] then log "scheduler: no handler for %s; not claimed" (String.concat ", " skipped);
-  List.iter (fun f -> let n = reset_stuck ctx f in log "scheduler: reset %d stuck tasks for %s" n f) funcs;
+  List.iter
+    (fun f ->
+      let n, given_up = reset_stuck ctx f in
+      log "scheduler: reset %d stuck tasks for %s" n f;
+      List.iter (fun id -> log "scheduler: %s %s was started %d times without finishing: marked failed, not run again" f id (cfg.max_stuck_resets + 1)) given_up)
+    funcs;
   let cap f = if List.mem f julia_duties then cfg.julia_duty_concurrency else cfg.max_concurrent_per_name in
   let counter () = let t = Hashtbl.create 16 in List.iter (fun f -> Hashtbl.replace t f (Atomic.make 0)) funcs; t in
   let running = counter () and completed = counter () and failed = counter () in

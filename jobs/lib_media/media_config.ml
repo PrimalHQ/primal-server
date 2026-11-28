@@ -64,6 +64,7 @@ type t = {
   max_concurrent_per_name : int; (* running-node limit per func (Rust tasks.max_concurrent_per_name) *)
   julia_duty_concurrency : int; (* running-node limit of import_upload_3 / block_media / purge_media_ (the funcs Julia used to run; the name is kept for the configs) *)
   refresh_matview_period_s : float; (* pn_time_for_pubkeys refresh period *)
+  max_stuck_resets : int; (* times a node found started and unfinished at start is run again (Procgraph.reset_stuck); default 3 *)
   cloudflare_cache : (string * string) option; (* zone_id, api_key for purge *)
   blossom_hosts : string list; (* purge_media_: ["blossom.primal.net", "blossom-dev.primal.net"] *)
   upload_url_root : string; (* "https://_media.primal.net" *)
@@ -118,6 +119,7 @@ let of_json (j : Yojson.Safe.t) : t =
     max_concurrent_per_name = rint j "max_concurrent_per_name";
     julia_duty_concurrency = rint j "julia_duty_concurrency";
     refresh_matview_period_s = rfloat j "refresh_matview_period_s";
+    max_stuck_resets = (match field_opt j "max_stuck_resets" with Some (`Int n) when n >= 0 -> n | _ -> 3);
     cloudflare_cache = (match field j "cloudflare_cache" with `Null -> None | o -> Some (rstr o "zone_id", rstr o "api_key"));
     blossom_hosts = rstrlist j "blossom_hosts";
     upload_url_root = rstr j "upload_url_root";

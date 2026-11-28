@@ -50,6 +50,14 @@ let check_similarity_by_embedding (ctx : ctx) ~pubkey_hex ~(mimetype : string) ~
           true
       | _ -> false)
 
+(* What the embedding check of an upload is given: the payload itself below the feature servers'
+   limits; of a larger video its first 20 s (what the after-upload analysis embeds of a video),
+   when that is below the limit; of a larger image nothing. *)
+let embedding_input ~(mimetype : string) ~(size : int) : [ `Whole | `Video_beginning | `Skip ] =
+  if starts "image/" mimetype && size >= T.max_image_features_bytes then `Skip
+  else if starts "video/" mimetype && size >= T.max_video_features_bytes then `Video_beginning
+  else `Whole
+
 let import_upload_3 (ctx : ctx) (n : node) : Pgj.t =
   let pubkey_hex, data, sha256_before, burl =
     match Pgj.as_tuple n.args with
@@ -94,7 +102,15 @@ let import_upload_3 (ctx : ctx) (n : node) : Pgj.t =
         (if sha256_before <> "" then q ctx "select encode(sha256_after,'hex') from media_metadata_stripping where sha256_before = decode($1,'hex') limit 1" [ Some (Hex_util.encode sha256_before) ] else []);
       let shas = List.sort_uniq compare !shas in
       let b1 = check_similarity_by_sha256 ctx ~pubkey_hex ~shas ~surl:burl in
-      (try ignore (check_similarity_by_embedding ctx ~pubkey_hex ~mimetype ~data ~surl:burl) with exn -> log "import_upload_3 %s: embedding check: %s" burl (Printexc.to_string exn));
+      (try
+         match embedding_input ~mimetype ~size:(String.length data) with
+         | `Whole -> ignore (check_similarity_by_embedding ctx ~pubkey_hex ~mimetype ~data ~surl:burl)
+         | `Video_beginning ->
+             let part = T.extract_video_beginning ctx ~duration:20 ~timeout:10.0 ~max_bytes:T.max_video_features_bytes data in
+             log "import_upload_3 %s: %d bytes, embedding check on the first 20 s (%d bytes)" burl (String.length data) (String.length part);
+             ignore (check_similarity_by_embedding ctx ~pubkey_hex ~mimetype ~data:part ~surl:burl)
+         | `Skip -> log "import_upload_3 %s: %d bytes, embedding check skipped (images of %d bytes or more)" burl (String.length data) T.max_image_features_bytes
+       with exn -> log "import_upload_3 %s: embedding check: %s" burl (Printexc.to_string exn));
       b1
     with exn -> log "import_upload_3 %s: similarity: %s" burl (Printexc.to_string exn); true
   in

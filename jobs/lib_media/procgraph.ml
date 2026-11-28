@@ -143,7 +143,35 @@ let load_node (ctx : ctx) (id_hex : string) : node option =
 let pending_count (ctx : ctx) (func : string) : int =
   match q ctx "select count(*) from processing_nodes where func = $1 and started_at is null and finished_at is null and created_at > now() - interval '48 hours'" [ Some func ] with [ Some c ] :: _ -> int_of_string c | _ -> 0
 
-let reset_stuck (ctx : ctx) (func : string) : int =
-  match q ctx "with u as (update processing_nodes set started_at = null where created_at >= now() - interval '2d' and func = $1 and started_at is not null and finished_at is null returning 1) select count(*) from u" [ Some func ] with
-  | [ Some c ] :: _ -> int_of_string c
-  | _ -> 0
+(* The scheduler's start: a node that is started and unfinished was running when the process
+   stopped or died, and becomes pending again, but at most [cfg.max_stuck_resets] times: a node
+   whose run takes the process down with it (an input the role cannot hold in memory) would
+   otherwise be run again at every start for two days. The count is the node's extra.stuck_resets;
+   a node that has used it up is finished as failed instead, and the binary cache files of its
+   arguments are deleted as after a run. Returns the number of nodes reset and the ids of the
+   ones given up. *)
+let reset_stuck (ctx : ctx) (func : string) : int * string list =
+  let stuck = "created_at >= now() - interval '2d' and func = $1 and started_at is not null and finished_at is null" in
+  let resets = "(case when jsonb_typeof(extra) = 'object' and extra ->> 'stuck_resets' ~ '^[0-9]{1,6}$' then (extra ->> 'stuck_resets')::int else 0 end)" in
+  let given_up =
+    q ctx
+      (Printf.sprintf "update processing_nodes set updated_at = now(), finished_at = now(), exception = true, result = $3::jsonb where %s and %s >= $2::int returning encode(id,'hex'), args::text, kwargs::text" stuck resets)
+      [ Some func; Some (string_of_int ctx.cfg.max_stuck_resets); js (error_json (Printf.sprintf "started %d times without finishing; not run again" (ctx.cfg.max_stuck_resets + 1))) ]
+    |> List.filter_map (function
+         | [ Some id; args; kwargs ] ->
+             List.iter (fun a -> try Pgj.cleanup_binary_cache ~dir:ctx.cfg.binary_data_cache_dir (parse_json a) with _ -> ()) [ args; kwargs ];
+             Some id
+         | _ -> None)
+  in
+  let reset =
+    match
+      q ctx
+        (Printf.sprintf
+           "with u as (update processing_nodes set started_at = null, extra = jsonb_set(case when jsonb_typeof(extra) = 'object' then extra else '{}'::jsonb end, '{stuck_resets}', to_jsonb(%s + 1)) where %s returning 1) select count(*) from u"
+           resets stuck)
+        [ Some func ]
+    with
+    | [ Some c ] :: _ -> int_of_string c
+    | _ -> 0
+  in
+  (reset, given_up)

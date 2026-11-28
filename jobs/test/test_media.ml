@@ -83,20 +83,47 @@ let direct_hosts () =
     [ "0.0.0.0"; "10.1.2.3"; "100.64.0.1"; "127.0.0.1"; "169.254.169.254"; "172.16.0.1"; "172.31.255.255"; "192.168.1.20"; "192.0.2.1"; "198.18.0.1"; "224.0.0.1"; "255.255.255.255";
       "::1"; "::"; "fe80::1"; "fd00::1"; "::ffff:192.168.1.20"; "2001:db8::1" ]
 
+(* a media config with every required key, plus [extra] *)
+let media_cfg (extra : (string * Yojson.Safe.t) list) : Media_config.t =
+  let paths = `Assoc [ ("uploadfast", `List []); ("upload", `List []); ("cache", `List []) ] in
+  let s k = (k, `String "") and n k = (k, `Int 1) in
+  Media_config.of_json
+    (`Assoc
+      (extra
+      @ [ ("proxies", `List []); ("metadata_proxy", `Null); ("strip_image_metadata", `Bool false); ("log", `Bool false); ("s3_providers", `List []); ("hls_providers", `List []);
+          ("media_paths", paths); ("media_paths_2", paths); ("cloudflare_cache", `Null); ("blossom_hosts", `List []); ("ffmpeg_remote_host", `Null); ("user_content_purger_api", `Null); ("execute_funcs", `Null) ]
+      @ List.map s [ "binary_data_cache_dir"; "media_url_root"; "tmp_dir"; "ai_host"; "blossom_host"; "upload_url_root" ]
+      @ List.map n [ "download_timeout_s"; "hls_processing_timeout_s"; "ai_timeout_s"; "scheduler_period_s"; "max_concurrent_per_name"; "julia_duty_concurrency"; "refresh_matview_period_s" ]))
+
+(* the embedding check of an upload: what it is given, by type and size *)
+let upload_embedding_input () =
+  let mib = 1024 * 1024 in
+  let show = function `Whole -> "whole" | `Video_beginning -> "video beginning" | `Skip -> "skip" in
+  let is name expected ~mimetype ~size = Alcotest.(check string) name expected (show (Nodes_upload.embedding_input ~mimetype ~size)) in
+  is "small image" "whole" ~mimetype:"image/jpeg" ~size:(200 * 1024);
+  is "image just below the limit" "whole" ~mimetype:"image/png" ~size:((10 * mib) - 1);
+  is "image at the limit" "skip" ~mimetype:"image/png" ~size:(10 * mib);
+  is "large image" "skip" ~mimetype:"image/gif" ~size:(3 * 1024 * mib);
+  is "video" "whole" ~mimetype:"video/mp4" ~size:(50 * mib);
+  is "video just below the limit" "whole" ~mimetype:"video/mp4" ~size:((100 * mib) - 1);
+  is "video at the limit" "video beginning" ~mimetype:"video/quicktime" ~size:(100 * mib);
+  is "large video" "video beginning" ~mimetype:"video/mp4" ~size:(6 * 1024 * mib);
+  is "other types are not embedded" "whole" ~mimetype:"application/pdf" ~size:(6 * 1024 * mib);
+  Alcotest.(check (pair int int)) "the limits" (10 * mib, 100 * mib) (Media_tools.max_image_features_bytes, Media_tools.max_video_features_bytes)
+
+(* max_stuck_resets is optional *)
+let stuck_resets_config () =
+  let v extra = (media_cfg extra).Media_config.max_stuck_resets in
+  Alcotest.(check int) "default" 3 (v []);
+  Alcotest.(check int) "set" 1 (v [ ("max_stuck_resets", `Int 1) ]);
+  Alcotest.(check int) "never run again" 0 (v [ ("max_stuck_resets", `Int 0) ]);
+  Alcotest.(check int) "negative: the default" 3 (v [ ("max_stuck_resets", `Int (-1)) ])
+
 (* with no proxies configured, a download from a loopback server is refused before connecting *)
 let download_refuses_private () =
   Eio_main.run @@ fun env ->
   let net = Eio.Stdenv.net env and clock = Eio.Stdenv.clock env in
-  let paths = `Assoc [ ("uploadfast", `List []); ("upload", `List []); ("cache", `List []) ] in
-  let s k = (k, `String "") and n k = (k, `Int 1) in
-  let cfg =
-    Media_config.of_json
-      (`Assoc
-        ([ ("proxies", `List []); ("metadata_proxy", `Null); ("strip_image_metadata", `Bool false); ("log", `Bool false); ("s3_providers", `List []); ("hls_providers", `List []);
-           ("media_paths", paths); ("media_paths_2", paths); ("cloudflare_cache", `Null); ("blossom_hosts", `List []); ("ffmpeg_remote_host", `Null); ("user_content_purger_api", `Null); ("execute_funcs", `Null) ]
-        @ List.map s [ "binary_data_cache_dir"; "media_url_root"; "tmp_dir"; "ai_host"; "blossom_host"; "upload_url_root" ]
-        @ List.map n [ "download_timeout_s"; "hls_processing_timeout_s"; "ai_timeout_s"; "scheduler_period_s"; "max_concurrent_per_name"; "julia_duty_concurrency"; "refresh_matview_period_s" ]))
-  in
+  let cfg = media_cfg [] in
   let ci = { Postgres.host = "127.0.0.1"; port = 1; user = ""; database = "" } in
   let ctx = { Procgraph.cfg; cache = Postgres.make_pool ~size:1 ci; mem = Postgres.make_pool ~size:1 ci; net; clock; proc_mgr = Eio.Stdenv.process_mgr env; domain_mgr = Eio.Stdenv.domain_mgr env; verbose = false } in
   Eio.Switch.run @@ fun sw ->
@@ -115,4 +142,5 @@ let download_refuses_private () =
   Alcotest.(check (result string string)) "refused" (Error (Printf.sprintf "download %s: refused: 127.0.0.1: not a public address" url)) r;
   Alcotest.(check int) "never connected" 0 !accepted
 
-let () = Alcotest.run "primal_jobs_media" [ ("download", [ Alcotest.test_case "direct hosts" `Quick direct_hosts; Alcotest.test_case "refuses private" `Quick download_refuses_private ]); ("proc", [ Alcotest.test_case "run" `Quick proc_run ]); ("blossom", [ Alcotest.test_case "paths" `Quick blossom_paths ]); ("pgj", [ Alcotest.test_case "julia_float" `Quick julia_float; Alcotest.test_case "typed json" `Quick typed_json ]); ("store", [ Alcotest.test_case "key hash" `Quick key_hash ]) ]
+let () = Alcotest.run "primal_jobs_media" [ ("download", [ Alcotest.test_case "direct hosts" `Quick direct_hosts; Alcotest.test_case "refuses private" `Quick download_refuses_private ]); ("proc", [ Alcotest.test_case "run" `Quick proc_run ]); ("blossom", [ Alcotest.test_case "paths" `Quick blossom_paths ]); ("pgj", [ Alcotest.test_case "julia_float" `Quick julia_float; Alcotest.test_case "typed json" `Quick typed_json ]); ("store", [ Alcotest.test_case "key hash" `Quick key_hash ]);
+    ("upload", [ Alcotest.test_case "embedding input" `Quick upload_embedding_input ]); ("scheduler", [ Alcotest.test_case "max_stuck_resets" `Quick stuck_resets_config ]) ]
