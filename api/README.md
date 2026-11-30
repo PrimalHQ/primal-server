@@ -243,6 +243,7 @@ Content and services:
 | `dvm_relays` | list of ws URLs | relays for DVM job requests |
 | `default_relays` | list of ws URLs (optional) | `get_default_relays`' answer; default: the Primal relay, relay.damus.io, nos.lol, relay.snort.social |
 | `dvm_requester_seckey` | 64 hex \| null | signs DVM job requests (null: live `dvm_feed` answers `NOTICE "error"`) |
+| `athos_push` | `{url, secret, forwarding}` (optional) | with `forwarding` true, every `update_push_notification_token` is forwarded to Athos after it commits (`Athos_forward`: the token's current rows to `<url>/push/forwarded-registrations`, off the request path, retried 3 times on no answer, 429 or 5xx; counters `primal_api_athos_forward_*_total` on the Pushgateway). The NIP-46 variant is not forwarded. Absent = off |
 | `primal_dvm_pubkeys` | list of hex | DVMs marked `is_primal` in DVM feed metadata |
 | `index_dirs` | `{host: dir}` | web-app directory (with `index.html`) per `Host` for preview pages |
 | `url_shortening_root_url` | string | prefix of short URLs |

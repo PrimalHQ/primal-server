@@ -82,6 +82,18 @@ let run ~net ~clock ~(stats : Stats.t) ~host ~port ~job ~stats_file ~(interval :
           ]
       end
     in
+    (* Pushes handed to Athos (Push_notifications.run_athos), once it is the delivery path. *)
+    let metrics =
+      if !Push_notifications.mode <> Config.Athos then metrics
+      else
+        metrics
+        @ [
+            ("push_athos_accepted_total", "counter", Atomic.get Push_notifications.athos_accepted);
+            ("push_athos_refused_total", "counter", Atomic.get Push_notifications.athos_refused);
+            ("push_athos_dropped_total", "counter", Atomic.get Push_notifications.athos_dropped);
+            ("push_athos_errors_total", "counter", Atomic.get Push_notifications.athos_errors);
+          ]
+    in
     (* Julia notification_latest (time of the last stored notification); like push_notification_latest,
        only once there is one, so "time() - notification_latest" doesn't alarm on a since-boot zero. *)
     let metrics =

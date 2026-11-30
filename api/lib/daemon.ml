@@ -47,6 +47,8 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
   let live = Live_events.create () in
   let bc = Broadcasts.create () in
   Handlers.net_ref := Some net;
+  (* before any domain serves a request: registrations from then on are forwarded *)
+  (match cfg.athos_push with Some { Config.forwarding = true; _ } -> Atomic.set Athos_forward.enabled true | _ -> ());
   Wsconnvars.open_request_log cfg.request_log;
   let init_domain_db () =
     Db.init ~cache_db:cfg.cache_db ~membership_db:cfg.membership_db ~cache_size:cfg.cache_pool_size
@@ -122,13 +124,19 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
     Fiber.fork_daemon ~sw:msw (fun () ->
         Broadcasts.run bc ~net ~clock ~cfg;
         `Stop_daemon);
+    (match cfg.athos_push with
+    | Some { Config.forwarding = true; athos_url; athos_secret } ->
+        Fiber.fork_daemon ~sw:msw (fun () ->
+            Athos_forward.run ~net ~clock ~url:athos_url ~secret:athos_secret ();
+            `Stop_daemon)
+    | _ -> ());
     Fiber.fork_daemon ~sw:msw (fun () ->
         if cfg.status_interval_s > 0. then Stats.report_loop ~clock ~interval:cfg.status_interval_s stats;
         `Stop_daemon);
     (match cfg.pushgateway with
     | Some (host, port, job, period) ->
         Fiber.fork_daemon ~sw:msw (fun () ->
-            Stats.push_loop ~net ~clock ~period ~host ~port ~job ~active:(fun () -> not (Promise.is_resolved stop)) stats;
+            Stats.push_loop ~net ~clock ~period ~host ~port ~job ~active:(fun () -> not (Promise.is_resolved stop)) ~extra:Athos_forward.metrics stats;
             `Stop_daemon)
     | None -> ());
     Lifecycle.serving lifecycle;

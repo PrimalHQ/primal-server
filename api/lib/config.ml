@@ -68,7 +68,12 @@ type t = {
   s3_providers : S3.provider list; (* Main.S3_CONFIGS *)
   cloudflare : (string * string) option; (* zone id, API key: cache purge of the cloudflare providers' domains *)
   media_paths : media_path list; (* local roots and S3 providers a purge walks *)
+  athos_push : athos option; (* optional "athos_push": forwarding push-token registrations to Athos; None = off *)
 }
+
+(* Athos's internal base URL (".../internal/v1"), its service token, and whether
+   update_push_notification_token forwards registrations (Athos_forward). *)
+and athos = { athos_url : string; athos_secret : string; forwarding : bool }
 
 let field j key =
   match j with
@@ -202,6 +207,17 @@ let of_json (j : Yojson.Safe.t) : t =
               | t -> raise (Config_error ("media_paths: unknown type " ^ t)))
             l
       | _ -> raise (Config_error "media_paths: expected a list"));
+    athos_push =
+      (match j with
+      | `Assoc f -> (
+          match List.assoc_opt "athos_push" f with
+          | None | Some `Null -> None
+          | Some a ->
+              let url = rstr a "url" in
+              if not (String.starts_with ~prefix:"https://" url || String.starts_with ~prefix:"http://" url) then
+                raise (Config_error "athos_push.url: expected an http(s) URL");
+              Some { athos_url = url; athos_secret = rstr a "secret"; forwarding = rbool a "forwarding" })
+      | _ -> None);
   }
 
 let of_json_file (path : string) : t =

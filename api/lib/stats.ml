@@ -75,16 +75,17 @@ let report_loop ~clock ~(interval : float) (t : t) : unit =
    Julia's set! did: the pushgateway
    rejects a name whose type differs from the other jobs' series. A generation that is draining ([active] false) stops
    pushing, so it doesn't overwrite the serving generation's values. Push failures are logged. *)
-let push_loop ~net ~clock ~(period : float) ~host ~port ~job ~(active : unit -> bool) (t : t) : unit =
+let push_loop ~net ~clock ~(period : float) ~host ~port ~job ~(active : unit -> bool) ?(extra = fun () -> []) (t : t) : unit =
   while active () do
     Eio.Time.sleep clock period;
     let n = Atomic.exchange t.requests 0 and max_us = Atomic.exchange t.max_request_us 0 in
     if active () then
       try
         Pushgateway.set_values ~net ~clock ~host ~port ~job
-          [
-            ("cache_max_request_duration", "counter", Printf.sprintf "%.6f" (float_of_int max_us /. 1e6));
-            ("cache_requests_per_second", "counter", Printf.sprintf "%.3f" (float_of_int n /. period));
-          ]
+          ([
+             ("cache_max_request_duration", "counter", Printf.sprintf "%.6f" (float_of_int max_us /. 1e6));
+             ("cache_requests_per_second", "counter", Printf.sprintf "%.3f" (float_of_int n /. period));
+           ]
+          @ extra ())
       with exn -> Printf.printf "[api] pushgateway %s:%d: %s\n%!" host port (Printexc.to_string exn)
   done

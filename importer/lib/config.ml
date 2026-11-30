@@ -6,6 +6,15 @@
    broadcast); progress is kept in [state_file] so a restart resumes. null = no backfill. *)
 type backfill = { remote : string; from_ts : int; to_ts : int; batch : int; state_file : string }
 
+(* Push delivery through Athos (the optional "athos_push" object; absent or null = the old sender
+   only): [mode] Old renders into the per-token sender path as before, Athos hands every regular
+   push to Athos's notify with the recipient's pubkey and starts neither the token lookup nor the
+   sender subprocess. [url] is Athos's internal base (".../internal/v1"), [secret] its service
+   token, [body_max_bytes] where a long body is cut. Read at start: a change is a restart. *)
+type athos_mode = Old | Athos
+
+type athos = { mode : athos_mode; url : string; secret : string; body_max_bytes : int }
+
 type t = {
   firehose_host : string;
   firehose_port : int;
@@ -30,6 +39,7 @@ type t = {
   push_notifications_log : bool; (* dump sender request/response JSON to stdout (Julia LOG) *)
   push_intake_host : string; (* Push_intake: the wallet server's notification line protocol (Julia PushNotifications.PORT) *)
   push_intake_ports : int list; (* [] = off *)
+  athos_push : athos option; (* push delivery through Athos; None = the old sender *)
   cs : Cache_storage.config;
   cache_db : Postgres.conninfo; (* the cache DB (Julia's :p0) *)
   membership_db : Postgres.conninfo; (* the membership DB (Julia's :membership) *)
@@ -129,6 +139,7 @@ let from_env () : t =
       (match getenv "IMPORTER_PUSH_INTAKE_PORTS" with
       | None | Some "" -> []
       | Some s -> List.map (fun p -> int_of_string (String.trim p)) (String.split_on_char ',' s));
+    athos_push = None;
     cs =
       {
         Cache_storage.verification_enabled = bool_env "IMPORTER_VERIFY" true;
@@ -200,6 +211,30 @@ let lean_of_json (j : Yojson.Safe.t) : Lean.t =
   | `Assoc l -> ( match Lean.of_config l with Ok x -> x | Error msg -> raise (Config_error msg))
   | _ -> Lean.default
 
+(* The optional "athos_push" object: {"mode": "old"|"athos", "url", "secret", "body_max_bytes"
+   (optional, default 1500)}. *)
+let athos_of_json (j : Yojson.Safe.t) : athos option =
+  match j with
+  | `Assoc l -> (
+      match List.assoc_opt "athos_push" l with
+      | None | Some `Null -> None
+      | Some a ->
+          let mode =
+            match rstr a "mode" with
+            | "old" -> Old
+            | "athos" -> Athos
+            | m -> raise (Config_error (Printf.sprintf "athos_push.mode: %S is not old or athos" m))
+          in
+          let url = rstr a "url" in
+          if not (String.starts_with ~prefix:"https://" url || String.starts_with ~prefix:"http://" url) then
+            raise (Config_error "athos_push.url: expected an http(s) URL");
+          let body_max_bytes =
+            match a with `Assoc al when List.mem_assoc "body_max_bytes" al -> rint a "body_max_bytes" | _ -> 1500
+          in
+          if body_max_bytes < 16 then raise (Config_error "athos_push.body_max_bytes: at least 16");
+          Some { mode; url; secret = rstr a "secret"; body_max_bytes })
+  | _ -> None
+
 let conninfo_of_json (j : Yojson.Safe.t) : Postgres.conninfo =
   {
     Postgres.host = rstr j "host";
@@ -238,6 +273,7 @@ let of_json (j : Yojson.Safe.t) : t =
     push_notifications_log = rbool j "push_notifications_log";
     push_intake_host = rstr j "push_intake_host";
     push_intake_ports = List.map U.to_int (U.to_list (field j "push_intake_ports"));
+    athos_push = athos_of_json j;
     cs =
       {
         Cache_storage.verification_enabled = rbool j "verification_enabled";

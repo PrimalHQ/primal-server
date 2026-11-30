@@ -172,6 +172,11 @@ let insert_notification_token (c : Db.membership Db.conn) ~(platform : string) ~
     [%pgsql dbh
       "insert into notification_tokens (platform, token, pubkey, added_at, environment, event_from_user) values ($platform, $token, $pubkey, now(), $?environment, $event_json::jsonb) on conflict do nothing"]
 
+(* A token's current rows (pubkey, environment), for forwarding its registration to Athos. *)
+let notification_token_rows (c : Db.membership Db.conn) ~(platform : string) ~(token : string) : (string * string option) list =
+  let dbh = Db.raw c in
+  [%pgsql dbh "select pubkey, environment from notification_tokens where platform = $platform and token = $token order by added_at nulls first"]
+
 (* app.jl update_push_notification_token_for_nip46 *)
 let delete_monitoring_tokens (c : Db.membership Db.conn) ~(platform : string) ~(token : string) : unit =
   let dbh = Db.raw c in

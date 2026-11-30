@@ -205,6 +205,20 @@ and logs it as `notification_result`; after 60 s idle it sends `{"type":"ping"}`
 respawns the sender after 1 s and loses the batch in flight. `push_notifications_log` echoes the
 traffic to stdout.
 
+**Through Athos** (`athos_push.mode` `"athos"`): Athos owns the device tokens and sends to Apple
+and Google; the importer hands it each rendered push with the recipient's pubkey (primal-docs
+`prod/contract-push-athos.md`), and neither the token lookup nor the sender subprocess runs. The
+body is cut at a UTF-8 boundary to `athos_push.body_max_bytes` (default 1500) and ends in "…"; if
+the item (title, body and data measured as JSON) still exceeds Athos's 3,500 bytes, the body is cut
+further. Every `push_notifications_period` seconds a fiber POSTs the queue (bounded at 10,000,
+oldest dropped) to `<url>/push/notify` in calls of up to 100 items with the service token. A `202`
+counts its items, less the refused ones, as sent (`push_notification_sent`/`_latest`, so the
+existing alert watches the hand-over); a `429` or `502` is resent after 1, 2 and 4 s; a timeout or
+any other answer drops the call (it may have been taken: a resend could push twice). Each call is
+logged as `athos_result`. Counters `push_athos_{accepted,refused,dropped,errors}_total` ride in the
+job's Pushgateway group. `"old"` (or no `athos_push`) keeps the sender above. The mode is read at
+start: a change is a restart.
+
 **Push intake** (with push on and `push_intake_ports` non-empty) listens on each port at
 `push_intake_host` for one JSON object per line, with no reply. Each line is logged to
 `t_push_notifications_log`; lines over 30 min old are dropped. Only `wallet-transaction` is
@@ -312,6 +326,7 @@ values of `Config.from_env` (a dev-tool helper), which are not fallbacks.
 | `push_notification_sender_bin` | string | The push-notification-sender binary. |
 | `push_notifications_period`, `push_notifications_log` | number, bool | Seconds between batches (5); echo the sender traffic. |
 | `push_intake_host`, `push_intake_ports` | string, int[] | Intake listeners; `[]` = off. |
+| `athos_push` | `{mode, url, secret, body_max_bytes?}` \| absent | Optional. `mode` `"old"` (the sender) or `"athos"` (Athos's notify); `url` Athos's internal base (`https://…/internal/v1`); `secret` its service token; `body_max_bytes` default 1500. Absent or null = `"old"`. |
 | `pushgateway_enabled`, `pushgateway_host`, `pushgateway_port` | bool, string, int | |
 | `pushgateway_job` | string | `job` label (`exported_job` in Prometheus). |
 | `pushgateway_stats_file` | string | JSON file holding the `cache_any` total. |

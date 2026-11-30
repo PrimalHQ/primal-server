@@ -482,6 +482,116 @@ let enqueue_for_tokens (est : CS.est) ~(recipient : string) ~(title : string) ~(
       | _ -> ())
     rows
 
+(* {1 Delivery through Athos} (primal-docs prod/contract-push-athos.md)
+
+   With [mode] Athos, a rendered push goes to Athos's notify with the recipient's pubkey: Athos
+   owns the device tokens and talks to Apple and Google. The worker domains put items on their own
+   bounded buffer; [run_athos] (a main-domain fiber) drains it every period in calls of up to 100
+   items. Neither the token lookup nor the sender subprocess runs in that mode. *)
+
+let mode : Config.athos_mode ref = ref Config.Old
+let body_max_bytes = ref 1500
+
+(* Athos refuses an item whose title, body and data, measured as JSON, exceed this. *)
+let max_item_bytes = 3500
+
+type athos_item = { pubkey : string (* hex *); title : string; body : string; data : (string * string) list }
+
+let athos_buf_max = 10_000
+let athos_mutex = Mutex.create ()
+let athos_buf : athos_item Queue.t = Queue.create ()
+
+(* Counters, published on the Pushgateway by Pushgateway_run. [athos_dropped] counts items given
+   up without a 202 (full buffer, 429/502 past the retries, timeout, error answer). *)
+let athos_accepted = Atomic.make 0
+let athos_refused = Atomic.make 0
+let athos_dropped = Atomic.make 0
+let athos_errors = Atomic.make 0
+
+let athos_enqueue (it : athos_item) : unit =
+  Mutex.lock athos_mutex;
+  Queue.push it athos_buf;
+  let over = Queue.length athos_buf > athos_buf_max in
+  if over then ignore (Queue.pop athos_buf);
+  Mutex.unlock athos_mutex;
+  if over then Atomic.incr athos_dropped
+
+let athos_drain () : athos_item list =
+  Mutex.lock athos_mutex;
+  let l = List.of_seq (Queue.to_seq athos_buf) in
+  Queue.clear athos_buf;
+  Mutex.unlock athos_mutex;
+  l
+
+(* The contract's measure of a string as JSON: quoted, '"' and '\' escaped, U+0000..U+001F as
+   \b \t \n \f \r or \u00XX, every other character as its UTF-8 bytes. *)
+let json_string_bytes (s : string) : int =
+  let n = ref 2 in
+  String.iter
+    (fun c ->
+      match c with
+      | '"' | '\\' | '\b' | '\t' | '\n' | '\012' | '\r' -> n := !n + 2
+      | c when Char.code c < 0x20 -> n := !n + 6
+      | _ -> incr n)
+    s;
+  !n
+
+(* data as {"k":"v",...} without whitespace; an empty data counts 0 *)
+let data_bytes (d : (string * string) list) : int =
+  match d with
+  | [] -> 0
+  | _ -> 1 + List.fold_left (fun acc (k, v) -> acc + json_string_bytes k + 1 + json_string_bytes v + 1) 0 d
+
+let item_bytes ~title ~body ~data = json_string_bytes title + json_string_bytes body + data_bytes data
+
+(* The longest prefix of [s] of at most [n] bytes that ends on a UTF-8 character boundary. *)
+let utf8_prefix (s : string) (n : int) : string =
+  if n >= String.length s then s
+  else if n <= 0 then ""
+  else
+    let i = ref n in
+    while !i > 0 && Char.code s.[!i] land 0xC0 = 0x80 do
+      decr i
+    done;
+    String.sub s 0 !i
+
+let ellipsis = "\xe2\x80\xa6"
+
+(* [body] cut to [!body_max_bytes] (ending in an ellipsis), then, if the item still exceeds
+   [max_item_bytes] (escaped characters measure up to 6 bytes each), to the longest cut that fits,
+   by binary search. An item whose title and data alone are too large keeps an empty body and is
+   refused by Athos (counted). *)
+let fit_body ~(title : string) ~(data : (string * string) list) (body : string) : string =
+  let ell = String.length ellipsis in
+  let cut keep =
+    if keep >= String.length body then body else if keep <= ell then "" else utf8_prefix body (keep - ell) ^ ellipsis
+  in
+  let fits b = item_bytes ~title ~body:b ~data <= max_item_bytes in
+  let first = cut !body_max_bytes in
+  if fits first then first
+  else if not (fits "") then ""
+  else
+    (* invariant: cut lo fits, cut hi does not *)
+    let rec search lo hi =
+      if hi - lo <= 1 then cut lo
+      else
+        let mid = (lo + hi) / 2 in
+        if fits (cut mid) then search mid hi else search lo mid
+    in
+    search 0 (min (String.length body) !body_max_bytes)
+
+let data_strings (extra : (string * Yojson.Safe.t) list) : (string * string) list =
+  List.map (fun (k, v) -> (k, match v with `String s -> s | v -> Yojson.Safe.to_string v)) extra
+
+(* Where a rendered push goes, by [mode]: the old per-token sender path, or Athos. *)
+let deliver (est : CS.est) ~(recipient : string) ~(title : string) ~(body : string)
+    ~(extra : (string * Yojson.Safe.t) list) : unit =
+  match !mode with
+  | Config.Old -> enqueue_for_tokens est ~recipient ~title ~body ~extra
+  | Config.Athos ->
+      let data = data_strings extra in
+      athos_enqueue { pubkey = hex recipient; title; body = fit_body ~title ~data body; data }
+
 let notification (est : CS.est) ~(recipient : string) ~(created_at : int) ~(ntype : int)
     ~(args : CS.notif_arg list) : unit =
   (* Julia logs every incoming notification before any check. *)
@@ -542,7 +652,7 @@ let notification (est : CS.est) ~(recipient : string) ~(created_at : int) ~(ntyp
             @
             match conversation_id with Some c -> [ ("conversation_id", `String c) ] | None -> []
           in
-          enqueue_for_tokens est ~recipient ~title:r.title ~body:r.body ~extra
+          deliver est ~recipient ~title:r.title ~body:r.body ~extra
         end
 
 (* {1 Sender subprocess + transmission fiber} *)
@@ -669,6 +779,106 @@ let run ~proc_mgr ~clock ~(stats : Stats.t) ~(cache_db : Postgres.conninfo)
     loop ()
   in
   loop ()
+
+(* {1 The Athos notify fiber} *)
+
+let athos_item_json (it : athos_item) : Yojson.Safe.t =
+  `Assoc
+    ([ ("pubkey", `String it.pubkey); ("title", `String it.title); ("body", `String it.body) ]
+    @ match it.data with [] -> [] | d -> [ ("data", `Assoc (List.map (fun (k, v) -> (k, `String v)) d)) ])
+
+(* The refused items of a 202 answer, as (index, reason). *)
+let refused_of_answer (body : string) : (int * string) list =
+  match Yojson.Safe.from_string body with
+  | exception _ -> []
+  | j -> (
+      match Yojson.Safe.Util.member "refused" j with
+      | `List l ->
+          List.filter_map
+            (fun r ->
+              match (Yojson.Safe.Util.member "index" r, Yojson.Safe.Util.member "reason" r) with
+              | `Int i, `String reason -> Some (i, reason)
+              | `Int i, _ -> Some (i, "?")
+              | _ -> None)
+            l
+      | _ -> [])
+
+let short (s : string) : string = if String.length s > 300 then String.sub s 0 300 ^ "..." else s
+
+(* Every [period] seconds, drain the Athos buffer and POST it to [url]/push/notify in calls of up
+   to 100 items. A 202 counts its items as accepted (feeding push_notification_sent/_latest, so
+   the existing alert keeps watching that pushes are handed over) less the refused ones; a 429 or
+   502 (nothing taken) is resent after 1, 2 and 4 s, then dropped; anything else (timeout, 5xx,
+   400, 401) is dropped, never resent: it may have been taken, and a resend could push twice.
+   Each call is logged to t_push_notifications_log (tag athos_result). *)
+let run_athos ~net ~clock ~(stats : Stats.t) ~(cache_db : Postgres.conninfo) ~(url : string) ~(secret : string)
+    ~(period : float) () : unit =
+  let endpoint = (if String.ends_with ~suffix:"/" url then String.sub url 0 (String.length url - 1) else url) ^ "/push/notify" in
+  let log_dbh = ref None in
+  let log_result d =
+    let attempt () =
+      let dbh = match !log_dbh with Some h -> h | None -> let h = Postgres.connect cache_db in log_dbh := Some h; h in
+      log_row dbh "athos_result" d
+    in
+    try attempt () with
+    | Eio.Cancel.Cancelled _ as e -> raise e
+    | exn ->
+        (match !log_dbh with Some h -> (try Postgres.close h with _ -> ()) | None -> ());
+        log_dbh := None;
+        if Postgres.is_connection_error exn then (try attempt () with Eio.Cancel.Cancelled _ as e -> raise e | _ -> ())
+  in
+  let headers = [ ("Authorization", "Bearer " ^ secret); ("Content-Type", "application/json"); ("Accept", "application/json") ] in
+  let send (items : athos_item list) : unit =
+    let n = List.length items in
+    let req = `Assoc [ ("items", `List (List.map athos_item_json items)) ] in
+    let body = Yojson.Safe.to_string req in
+    let rec attempt k =
+      match Http.request ~net ~clock ~timeout:10.0 ~meth:"POST" ~headers ~body ~max_redirects:0 endpoint with
+      | Some { Http.status = 429 | 502; _ } when k < 3 ->
+          Eio.Time.sleep clock (float_of_int (1 lsl k));
+          attempt (k + 1)
+      | r -> r
+    in
+    let r = attempt 0 in
+    let status, answer = match r with Some r -> (r.Http.status, r.Http.body) | None -> (0, "") in
+    (match r with
+    | Some { Http.status = 202; body = answer; _ } ->
+        let refused = refused_of_answer answer in
+        let accepted = n - List.length refused in
+        ignore (Atomic.fetch_and_add athos_accepted accepted);
+        ignore (Atomic.fetch_and_add athos_refused (List.length refused));
+        Stats.push_sent stats accepted;
+        List.iter
+          (fun (i, reason) ->
+            Printf.eprintf "push_notifications: athos refused item %d (%s) for %s\n%!" i reason
+              (match List.nth_opt items i with Some it -> it.pubkey | None -> "?"))
+          refused
+    | _ ->
+        ignore (Atomic.fetch_and_add athos_dropped n);
+        Atomic.incr athos_errors;
+        Printf.eprintf "push_notifications: athos notify: %s, %d items dropped%s\n%!"
+          (if status = 0 then "no answer (timeout or connection)" else "status " ^ string_of_int status)
+          n
+          (if answer = "" then "" else ": " ^ short answer));
+    log_result
+      (`Assoc [ ("t", `Int (Utils.current_time ())); ("req", req); ("status", `Int status); ("resp", `String (short answer)) ])
+  in
+  Printf.printf "push_notifications: sending through Athos (%s)\n%!" endpoint;
+  while true do
+    Eio.Time.sleep clock period;
+    match athos_drain () with
+    | [] -> ()
+    | items ->
+        List.iter
+          (fun chunk ->
+            try send chunk with
+            | Eio.Cancel.Cancelled _ as e -> raise e
+            | exn ->
+                ignore (Atomic.fetch_and_add athos_dropped (List.length chunk));
+                Atomic.incr athos_errors;
+                Printf.eprintf "push_notifications: athos notify: %s\n%!" (Printexc.to_string exn))
+          (chunks 100 items)
+  done
 
 (* {1 Token registration} (App-layer helpers; registration itself stays with the Julia app
    server, which upserts into membership.notification_tokens — the table this module reads). *)

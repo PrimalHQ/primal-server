@@ -202,8 +202,18 @@ let () =
      below owns the sender subprocess. Set before the worker domains spawn. *)
   Primal_importer.Push_notifications.enabled := cfg.push_notifications_enabled;
   Primal_importer.Push_notifications.log_requests := cfg.push_notifications_log;
+  (match cfg.athos_push with
+  | Some a ->
+      Primal_importer.Push_notifications.mode := a.mode;
+      Primal_importer.Push_notifications.body_max_bytes := a.body_max_bytes
+  | None -> ());
+  let push_via_athos = !Primal_importer.Push_notifications.mode = Primal_importer.Config.Athos in
   Printf.printf "primal-importer: push notifications %s\n%!"
-    (if cfg.push_notifications_enabled then "ON (" ^ cfg.push_notification_sender_bin ^ ")" else "OFF");
+    (if not cfg.push_notifications_enabled then "OFF"
+     else
+       match cfg.athos_push with
+       | Some a when push_via_athos -> Printf.sprintf "ON through Athos (%s, body cut at %d bytes)" a.url a.body_max_bytes
+       | _ -> "ON (" ^ cfg.push_notification_sender_bin ^ ")");
 
   (* Content moderation rules, expire_scores, import listener. *)
   Primal_importer.Cache_storage_ext.default_settings_file := cfg.default_settings_file;
@@ -321,9 +331,15 @@ let () =
             ~est:(make_est ()) ~reconnect_est:(fun est -> reconnect_est est)
             ~default_settings_file:cfg.default_settings_file ());
       (fun () ->
+        (* the old sender subprocess only while sending through it; through Athos, the notify fiber *)
         if cfg.push_notifications_enabled then
-          Primal_importer.Push_notifications.run ~proc_mgr ~clock ~stats ~cache_db:cfg.cache_db
-            ~sender_bin:cfg.push_notification_sender_bin ~period:cfg.push_notifications_period ());
+          match cfg.athos_push with
+          | Some a when push_via_athos ->
+              Primal_importer.Push_notifications.run_athos ~net ~clock ~stats ~cache_db:cfg.cache_db ~url:a.url
+                ~secret:a.secret ~period:cfg.push_notifications_period ()
+          | _ ->
+              Primal_importer.Push_notifications.run ~proc_mgr ~clock ~stats ~cache_db:cfg.cache_db
+                ~sender_bin:cfg.push_notification_sender_bin ~period:cfg.push_notifications_period ());
       (fun () ->
         if cfg.pushgateway_enabled then
           Primal_importer.Pushgateway_run.run ~net ~clock ~stats ~host:cfg.pushgateway_host

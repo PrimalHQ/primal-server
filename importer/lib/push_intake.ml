@@ -94,7 +94,7 @@ let wallet_transaction (est : CS.est) ~(default_threshold : int) (w : wallet_tx)
         @ initiator
         @ [ ("link", `String "https://primal.net/wallet") ]
       in
-      PN.enqueue_for_tokens est ~recipient:w.receiver ~title ~body ~extra
+      PN.deliver est ~recipient:w.receiver ~title ~body ~extra
     end
 
 let pubkey_field (fields : (string * Yojson.Safe.t) list) (k : string) : string option =

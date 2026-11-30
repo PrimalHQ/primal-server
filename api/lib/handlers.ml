@@ -3708,6 +3708,8 @@ let update_push_notification_token (ctx : ctx) (kw : Kw.t) : outcome =
           List.iter
             (fun (e, _) -> Queries_mem.insert_notification_token m ~platform ~token ~pubkey:e.Nostr.pubkey ~environment ~event_json:(Yojson.Safe.to_string (Nostr.to_json e)))
             tokens);
+      (* committed: forward the token's current state to Athos, off the request path *)
+      Athos_forward.enqueue ~platform ~token;
       Handled empty)
 
 let update_push_notification_token_for_nip46 (ctx : ctx) (kw : Kw.t) : outcome =

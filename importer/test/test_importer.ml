@@ -180,6 +180,42 @@ let test_lnurl_public_only () =
   Eio.Time.sleep clock 0.05;
   Alcotest.(check int) "never connected" 0 !accepted
 
+(* The Athos notify size rule (contract-push-athos.md, "The size of a push") and the body cut. *)
+let test_athos_size () =
+  let module PN = Primal_importer.Push_notifications in
+  Alcotest.(check int) "contract example: Hi/GM/{k:v}" 17 (PN.item_bytes ~title:"Hi" ~body:"GM" ~data:[ ("k", "v") ]);
+  Alcotest.(check int) "e-acute is 2 bytes + quotes" 4 (PN.json_string_bytes "\xc3\xa9");
+  Alcotest.(check int) "escapes" (2 + 2 + 2 + 2 + 6) (PN.json_string_bytes "\"\\\n\001");
+  Alcotest.(check int) "empty data counts 0" 4 (PN.item_bytes ~title:"" ~body:"" ~data:[]);
+  Alcotest.(check string) "utf8 prefix stops before a split char" "a" (PN.utf8_prefix "a\xc3\xa9" 2);
+  PN.body_max_bytes := 1500;
+  let data = [ ("user_pubkey", String.make 64 'a'); ("link", "https://primal.net/e/note1xyz") ] in
+  Alcotest.(check string) "short body untouched" "hello" (PN.fit_body ~title:"t" ~data "hello");
+  let long = String.concat "" (List.init 2000 (fun _ -> "\xc3\xa9")) in
+  let b = PN.fit_body ~title:"t" ~data long in
+  Alcotest.(check bool) "cut to the body limit" true (String.length b <= 1500);
+  Alcotest.(check bool) "ends with an ellipsis" true (String.ends_with ~suffix:"\xe2\x80\xa6" b);
+  Alcotest.(check bool) "valid utf-8" true (String.is_valid_utf_8 b);
+  (* a body of control characters measures 6x its bytes: cut further to fit 3500 *)
+  PN.body_max_bytes := 3000;
+  let b = PN.fit_body ~title:"t" ~data (String.make 3000 '\001') in
+  Alcotest.(check bool) "fits 3500" true (PN.item_bytes ~title:"t" ~body:b ~data <= PN.max_item_bytes);
+  Alcotest.(check bool) "close to it" true (PN.item_bytes ~title:"t" ~body:b ~data > PN.max_item_bytes - 12);
+  let huge = [ ("x", String.make 4000 'x') ] in
+  Alcotest.(check string) "title+data alone too large: empty body" "" (PN.fit_body ~title:"t" ~data:huge "body");
+  PN.body_max_bytes := 1500
+
+let test_athos_config () =
+  let base = {|{"mode":"athos","url":"https://account.primal.net/internal/v1","secret":"s"}|} in
+  let parse a = Primal_importer.Config.athos_of_json (Yojson.Safe.from_string (Printf.sprintf {|{"athos_push":%s}|} a)) in
+  (match parse base with
+  | Some { mode = Primal_importer.Config.Athos; body_max_bytes = 1500; _ } -> ()
+  | _ -> Alcotest.fail "athos mode, default body limit");
+  Alcotest.(check bool) "absent = None" true (Primal_importer.Config.athos_of_json (`Assoc []) = None);
+  Alcotest.(check bool) "null = None" true (parse "null" = None);
+  Alcotest.(check bool) "bad mode refused" true
+    (match parse {|{"mode":"both","url":"https://x","secret":"s"}|} with exception Primal_importer.Config.Config_error _ -> true | _ -> false)
+
 let () =
   Alcotest.run "importer"
     [
@@ -197,4 +233,5 @@ let () =
           Alcotest.test_case "syncer helpers" `Quick test_syncer_helpers;
         ] );
       ("lnurl", [ Alcotest.test_case "public only" `Quick test_lnurl_public_only ]);
+      ("athos", [ Alcotest.test_case "size rule and body cut" `Quick test_athos_size; Alcotest.test_case "config" `Quick test_athos_config ]);
     ]
