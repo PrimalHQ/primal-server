@@ -583,13 +583,25 @@ let fit_body ~(title : string) ~(data : (string * string) list) (body : string) 
 let data_strings (extra : (string * Yojson.Safe.t) list) : (string * string) list =
   List.map (fun (k, v) -> (k, match v with `String s -> s | v -> Yojson.Safe.to_string v)) extra
 
+(* The image fields of [data] (URLs the app loads): one over [max_image_bytes] is dropped (no real
+   URL is that long: it is a picture stored inline as a data: URL, which alone can exceed the item
+   limit); if the item still cannot fit even with an empty body, both are dropped. The push then
+   arrives without its picture instead of being refused. *)
+let image_keys = [ "initiator_image"; "content_image" ]
+let max_image_bytes = 1024
+
+let fit_images ~(title : string) (data : (string * string) list) : (string * string) list =
+  let data = List.filter (fun (k, v) -> not (List.mem k image_keys && String.length v > max_image_bytes)) data in
+  if item_bytes ~title ~body:"" ~data <= max_item_bytes then data
+  else List.filter (fun (k, _) -> not (List.mem k image_keys)) data
+
 (* Where a rendered push goes, by [mode]: the old per-token sender path, or Athos. *)
 let deliver (est : CS.est) ~(recipient : string) ~(title : string) ~(body : string)
     ~(extra : (string * Yojson.Safe.t) list) : unit =
   match !mode with
   | Config.Old -> enqueue_for_tokens est ~recipient ~title ~body ~extra
   | Config.Athos ->
-      let data = data_strings extra in
+      let data = fit_images ~title (data_strings extra) in
       athos_enqueue { pubkey = hex recipient; title; body = fit_body ~title ~data body; data }
 
 let notification (est : CS.est) ~(recipient : string) ~(created_at : int) ~(ntype : int)

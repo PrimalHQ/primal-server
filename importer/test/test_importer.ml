@@ -203,7 +203,17 @@ let test_athos_size () =
   Alcotest.(check bool) "close to it" true (PN.item_bytes ~title:"t" ~body:b ~data > PN.max_item_bytes - 12);
   let huge = [ ("x", String.make 4000 'x') ] in
   Alcotest.(check string) "title+data alone too large: empty body" "" (PN.fit_body ~title:"t" ~data:huge "body");
-  PN.body_max_bytes := 1500
+  PN.body_max_bytes := 1500;
+  (* a picture stored inline as a data: URL is dropped, a normal image URL kept *)
+  let base = [ ("user_pubkey", String.make 64 'a'); ("link", "https://primal.net/e/note1xyz") ] in
+  let url = "https://m.primal.net/abc.jpg" and inline = "data:image/png;base64," ^ String.make 12879 'A' in
+  Alcotest.(check (list (pair string string))) "inline picture dropped" base
+    (PN.fit_images ~title:"t" (base @ [ ("initiator_image", inline) ]));
+  Alcotest.(check (list (pair string string))) "image URLs kept"
+    (base @ [ ("initiator_image", url); ("content_image", url) ])
+    (PN.fit_images ~title:"t" (base @ [ ("initiator_image", url); ("content_image", url) ]));
+  let fat = base @ [ ("x", String.make 3400 'x'); ("content_image", url) ] in
+  Alcotest.(check bool) "still too large: images dropped" false (List.mem_assoc "content_image" (PN.fit_images ~title:"t" fat))
 
 let test_athos_config () =
   let base = {|{"mode":"athos","url":"https://account.primal.net/internal/v1","secret":"s"}|} in

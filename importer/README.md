@@ -210,7 +210,9 @@ and Google; the importer hands it each rendered push with the recipient's pubkey
 `prod/contract-push-athos.md`), and neither the token lookup nor the sender subprocess runs. The
 body is cut at a UTF-8 boundary to `athos_push.body_max_bytes` (default 1500) and ends in "…"; if
 the item (title, body and data measured as JSON) still exceeds Athos's 3,500 bytes, the body is cut
-further. Every `push_notifications_period` seconds a fiber POSTs the queue (bounded at 10,000,
+further. An `initiator_image`/`content_image` over 1,024 bytes (a picture stored inline as a
+`data:` URL) is dropped, and both are dropped if the item cannot fit even with an empty body, so
+the push arrives without its picture instead of being refused. Every `push_notifications_period` seconds a fiber POSTs the queue (bounded at 10,000,
 oldest dropped) to `<url>/push/notify` in calls of up to 100 items with the service token. A `202`
 counts its items, less the refused ones, as sent (`push_notification_sent`/`_latest`, so the
 existing alert watches the hand-over); a `429` or `502` is resent after 1, 2 and 4 s; a timeout or
