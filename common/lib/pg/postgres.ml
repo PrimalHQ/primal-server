@@ -155,10 +155,19 @@ let exec (dbh : dbh) (sql : string) : unit =
    worker fiber forever (the DB-side analogue of the LNURL http timeout — a timed-out query
    raises, the job errors, the worker moves on). 30s is far above any legitimate importer query;
    raise per-connection where genuinely long statements are expected. [application_name] makes
-   our backends identifiable in pg_stat_activity. Setup failures are fatal for the connection
-   (silently missing the timeout would quietly reopen the hang-forever hole). *)
-let connect ?(statement_timeout_ms = 30_000) ?(application_name = "primal-ocaml-importer")
-    (ci : conninfo) : dbh =
+   our backends identifiable in pg_stat_activity: by default the executable's name (primal_apid,
+   primal_jobsd, primal_importerd, ...; [set_application_name] overrides it for the process; before
+   2026-12-01 every daemon's connections were labelled primal-ocaml-importer). Setup failures are
+   fatal for the connection (silently missing the timeout would quietly reopen the hang-forever
+   hole). *)
+let default_application_name =
+  Atomic.make (Filename.remove_extension (Filename.basename Sys.executable_name))
+let set_application_name (name : string) : unit = Atomic.set default_application_name name
+
+let connect ?(statement_timeout_ms = 30_000) ?application_name (ci : conninfo) : dbh =
+  let application_name = match application_name with Some n -> n | None -> Atomic.get default_application_name in
+  (* a quote would end the SQL literal: names are ours, but keep the statement well-formed *)
+  let application_name = String.map (fun c -> if c = '\'' then '_' else c) application_name in
   let dbh = PGOCaml.connect ~host:ci.host ~port:ci.port ~user:ci.user ~database:ci.database () in
   (try
      exec dbh (Printf.sprintf "set statement_timeout = %d" statement_timeout_ms);
@@ -189,20 +198,85 @@ let is_connection_error : exn -> bool = function
 
 (* {1 Bounded connection pool} (exclusive lease per in-flight query; per domain).
 
-   Eio.Stream as a blocking queue of slots. A slot is [Some conn] (an idle connection) or [None]
-   (connect lazily / reconnect after a failed mid-use connection). The slot count is invariant, so
-   the pool can neither shrink nor deadlock while the server is down — takers just see connect
-   errors until it returns. Semantics from the tsunami kernel's lib/pg.ml. *)
-type pool = { conns : dbh option Eio.Stream.t; ci : conninfo; statement_timeout_ms : int }
+   [size] leases at most (a semaphore); a lease takes the most recently returned idle connection
+   or connects lazily. The lease count is invariant, so the pool can neither deadlock nor
+   overcommit while the server is down: takers just see connect errors until it returns.
 
-let make_pool ?(statement_timeout_ms = 30_000) ~size (ci : conninfo) : pool =
-  let conns = Eio.Stream.create size in
-  for _ = 1 to size do
-    Eio.Stream.add conns None
-  done;
-  { conns; ci; statement_timeout_ms }
+   Idle connections are closed after [idle_close_s] (default 300 s). Until 2026-12-01 the slots
+   were a FIFO queue whose connections were never closed: every lease rotated through all of them,
+   so a pool kept the most it ever held concurrently, for its whole life (the API's 8 domains x 12
+   on cache2, 175 of 184 local connections idle), and a rolling restart doubled that while the old
+   generation drained (293 of 300, the importer refused on start). Now the newest idle connection
+   is reused first, so the ones the load does not need age at the bottom of the stack and are
+   closed when a lease is taken or returned; [drain_all] (a draining daemon) closes the idle ones
+   at once and the rest within seconds of their last use. *)
+type pool = {
+  sem : Eio.Semaphore.t; (* free leases *)
+  mu : Mutex.t; (* guards [idle]; held only for list operations, never across IO *)
+  mutable idle : (dbh * float) list; (* idle connections, most recently returned first, with that time *)
+  idle_close_s : float Atomic.t;
+  owner : Domain.id; (* the domain that made it: only that domain closes its connections *)
+  ci : conninfo;
+  statement_timeout_ms : int;
+}
 
 exception Pool_timeout
+
+(* every pool of the process, for [drain_all] *)
+let pools : pool list Atomic.t = Atomic.make []
+
+let rec register p = let l = Atomic.get pools in if not (Atomic.compare_and_set pools l (p :: l)) then register p
+
+let make_pool ?(statement_timeout_ms = 30_000) ?(idle_close_s = 300.) ~size (ci : conninfo) : pool =
+  let p = { sem = Eio.Semaphore.make size; mu = Mutex.create (); idle = []; idle_close_s = Atomic.make idle_close_s; owner = Domain.self (); ci; statement_timeout_ms } in
+  register p;
+  p
+
+let close_quietly (dbh : dbh) = Eio.Cancel.protect (fun () -> try PGOCaml.close dbh with _ -> ())
+
+(* the idle connections unused for longer than idle_close_s, taken off the list (the list is
+   newest first, so they are its tail) *)
+let take_stale (p : pool) ~(now : float) : dbh list =
+  let limit = now -. Atomic.get p.idle_close_s in
+  Mutex.protect p.mu (fun () ->
+      let keep, stale = List.partition (fun (_, t) -> t >= limit) p.idle in
+      p.idle <- keep;
+      List.map fst stale)
+
+let reap (p : pool) : unit = List.iter close_quietly (take_stale p ~now:(Unix.gettimeofday ()))
+
+let pop_idle (p : pool) : dbh option =
+  Mutex.protect p.mu (fun () -> match p.idle with (d, _) :: rest -> p.idle <- rest; Some d | [] -> None)
+
+let push_idle (p : pool) (d : dbh) : unit =
+  let now = Unix.gettimeofday () in
+  Mutex.protect p.mu (fun () -> p.idle <- (d, now) :: p.idle)
+
+(* return a healthy connection and its lease *)
+let give_back (p : pool) (d : dbh) : unit =
+  push_idle p d;
+  Eio.Semaphore.release p.sem;
+  reap p
+
+(* A draining daemon: every connection closes [drain_idle_s] after its last use (by the next lease
+   or [reaper] of its domain), so the old generation of a rolling restart gives its connections back
+   while its last clients finish instead of keeping them until it exits. Only sets the timeout: a
+   connection is closed by its own domain, never from here. *)
+let drain_all ?(drain_idle_s = 3.) () : unit = List.iter (fun p -> Atomic.set p.idle_close_s drain_idle_s) (Atomic.get pools)
+
+(* Reaps this domain's pools every [every] seconds (a pool with no leases would otherwise keep its
+   idle connections); run as a daemon fiber in each domain that makes pools. *)
+let reaper ~clock ?(every = 5.) () : 'a =
+  let me = Domain.self () in
+  let rec loop () =
+    Eio.Time.sleep clock every;
+    List.iter (fun p -> if p.owner = me then reap p) (Atomic.get pools);
+    loop ()
+  in
+  loop ()
+
+(* connections currently open idle in each pool, for tests and status *)
+let idle_count (p : pool) : int = Mutex.protect p.mu (fun () -> List.length p.idle)
 
 (* [acquire] = (clock, seconds) bounds ONLY the wait for a free slot and its lazy connect, never
    [f]: a timeout wrapped around the callback (as Db.with_cache did until 2026-10-08) cancels any
@@ -210,13 +284,15 @@ exception Pool_timeout
    Cancelled Not_first. *)
 let use ?acquire (p : pool) (f : dbh -> 'a) : 'a =
   let take () =
-    match Eio.Stream.take p.conns with
+    Eio.Semaphore.acquire p.sem;
+    reap p;
+    match pop_idle p with
     | Some d -> d
     | None -> (
         match connect ~statement_timeout_ms:p.statement_timeout_ms p.ci with
         | d -> d
         | exception e ->
-            Eio.Stream.add p.conns None;
+            Eio.Semaphore.release p.sem;
             raise e)
   in
   let dbh =
@@ -238,26 +314,25 @@ let use ?acquire (p : pool) (f : dbh -> 'a) : 'a =
         with
         | Ok d -> d
         | Error `Timeout ->
-            (match !got with Some d -> Eio.Stream.add p.conns (Some d) | None -> ());
+            (match !got with Some d -> give_back p d | None -> ());
             raise Pool_timeout)
   in
   match f dbh with
   | v ->
-      Eio.Stream.add p.conns (Some dbh);
+      give_back p dbh;
       v
   | exception (PGOCaml.PostgreSQL_Error _ as e) ->
       (* Server-reported statement error: the protocol re-synced, the connection is reusable. *)
-      Eio.Stream.add p.conns (Some dbh);
+      give_back p dbh;
       raise e
   | exception e ->
       (* Anything else — cancellation mid-query, socket failure — can leave the wire poisoned
          while session state (advisory locks) is still held. Never recycle such a connection:
-         close it so the server releases its locks, and leave an empty slot for the next taker to
-         refill. Cancel.protect because this cleanup must perform IO inside a possibly-cancelled
+         close it so the server releases its locks, and give back only the lease (the next taker
+         connects). Cancel.protect because this cleanup must perform IO inside a possibly-cancelled
          fiber. *)
-      Eio.Cancel.protect (fun () ->
-          (try close dbh with _ -> ());
-          Eio.Stream.add p.conns None);
+      close_quietly dbh;
+      Eio.Semaphore.release p.sem;
       raise e
 
 (* Low-level ping that exercises the Eio THREAD adapter without the [%pgsql] ppx (so it

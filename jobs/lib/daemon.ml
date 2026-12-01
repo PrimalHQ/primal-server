@@ -24,6 +24,8 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
   let net = Eio.Stdenv.net env and clock = Eio.Stdenv.clock env and proc_mgr = Eio.Stdenv.process_mgr env and domain_mgr = Eio.Stdenv.domain_mgr env in
   Switch.run @@ fun sw ->
   Postgres.set_env ~net ~sw;
+  (* the roles' pools of this domain close connections idle for 5 min even without leases *)
+  Fiber.fork_daemon ~sw (fun () -> Postgres.reaper ~clock ());
   let lifecycle = Lifecycle.create ~sw ~clock () in
   let stop = Lifecycle.stop lifecycle in
   log "pid %d: config %s, roles %s" (Unix.getpid ()) cfg_path (String.concat "," (List.map Config.string_of_role cfg.roles));

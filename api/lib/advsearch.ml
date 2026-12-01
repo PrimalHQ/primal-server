@@ -397,15 +397,21 @@ let to_sql ?(interactions = false) ~(user_pubkey : string) (expr : op) ~since ~u
           (* as below, but an article reaches the basic_tags probe only if one of the follows has a
              reads_interactions row for it (a hashed set read once per query): a viewer following
              few accounts walked ~340 k articles with a basic_tags probe each, 9 s on cold pages.
-             The probe stays the verifier, so the rows match the query below exactly. *)
+             The probe stays the verifier, so the rows match the query below exactly; a comment
+             (kind 1111) of a follow in the article's thread counts too (a_tags by the article's
+             address, the comment's A root or a parent; migration 2009). *)
           cond
             (Printf.sprintf
                "(%s = %s \
                 or %s in (select pf2.pubkey from pubkey_followers pf2 where pf2.follower_pubkey = %s) \
                 or (%s in (select ri.eid from reads_interactions ri where ri.pubkey in (select pf4.pubkey from pubkey_followers pf4 where pf4.follower_pubkey = %s)) \
-                    and exists (select 1 from basic_tags btscopeint2 where btscopeint2.arg1 = %s and btscopeint2.kind in (1, 6, 7) and btscopeint2.tag = 'e' \
-                                and btscopeint2.pubkey in (select pf3.pubkey from pubkey_followers pf3 where pf3.follower_pubkey = %s))))"
-               pk_col (pb user_pubkey) pk_col (pb user_pubkey) id_col (pb user_pubkey) id_col (pb user_pubkey))
+                    and (exists (select 1 from basic_tags btscopeint2 where btscopeint2.arg1 = %s and btscopeint2.kind in (1, 6, 7) and btscopeint2.tag = 'e' \
+                                 and btscopeint2.pubkey in (select pf3.pubkey from pubkey_followers pf3 where pf3.follower_pubkey = %s)) \
+                         or exists (select 1 from a_tags atscopeint, event cescopeint \
+                                    where atscopeint.ref_kind = 30023 and atscopeint.ref_pubkey = reads.pubkey and atscopeint.ref_identifier = reads.identifier \
+                                      and atscopeint.kind = 1111 and cescopeint.id = atscopeint.eid \
+                                      and cescopeint.pubkey in (select pf5.pubkey from pubkey_followers pf5 where pf5.follower_pubkey = %s)))))"
+               pk_col (pb user_pubkey) pk_col (pb user_pubkey) id_col (pb user_pubkey) id_col (pb user_pubkey) (pb user_pubkey))
       | Scope "myfollowsinteractions" ->
           (* Julia's three branches, cheapest first: the viewer, the follows as a hashed set read once
              per query (an `in` under `or` hashes; a correlated `exists` probes the index per row),

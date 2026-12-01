@@ -93,6 +93,7 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
         Mirage_crypto_rng_unix.use_default ();
         Postgres.set_env ~net ~sw:dsw;
         init_domain_db ();
+        Fiber.fork_daemon ~sw:dsw (fun () -> Postgres.reaper ~clock ());
         let sock = Listen.import ~sw:dsw public_fd in
         let isock = Listen.import ~sw:dsw internal_fd in
         let csock = Option.map (Listen.import ~sw:dsw) cache_fd in
@@ -105,6 +106,7 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
     Switch.run @@ fun msw ->
     Postgres.set_env ~net ~sw:msw;
     init_domain_db ();
+    Fiber.fork_daemon ~sw:msw (fun () -> Postgres.reaper ~clock ());
     let sock = Listen.import ~sw:msw public_fd in
     let csock = Option.map (Listen.import ~sw:msw) cache_fd in
     let admin_sock = Listen.import ~sw:msw admin_fd in
@@ -164,6 +166,9 @@ let run ~(argv : string array) ?(init : Config.t -> unit = fun _ -> ()) () : uni
       (try Unix.close internal_fd with _ -> ());
       (try Unix.close moderation_fd with _ -> ());
       log "draining: %d connections, %d http inflight" (Conn.count ()) (Http_server.inflight_connections ());
+      (* the DB pools: idle connections close now, the rest seconds after their last use, so the
+         old generation does not hold a full set of connections next to the new one *)
+      Postgres.drain_all ();
       let idle = Conn.close_idle ~older_than:30.0 () in
       if idle > 0 then log "closed %d idle connections" idle;
       let left = Lifecycle.wait_drained ~clock ~grace:cfg.drain_grace_s Http_server.inflight_connections in

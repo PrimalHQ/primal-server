@@ -210,7 +210,9 @@ let poll_stats_node (r : run) =
 
 (* every a tag, and the uppercase A (root of the thread) of a NIP-22 comment (kind 1111): an article's
    comments, including the comments on comments, are found by its address. A comment's A and a
-   naming the same address make one row (the unique key has no tag name). *)
+   naming the same address make one row (the unique key has no tag name). A comment in an
+   article's thread is also an interaction of its author with every stored version of the article
+   (reads_interactions, the reads feed's candidate set; migration 2009). *)
 let a_tags_node (r : run) =
   process_segments r ~cov:(T.cov T.a_tags) ~step:(90 * day) ~sequential:true ~parallel_workers:8 (fun est t1 t2 ->
       let dbh = est.CS.dbh in
@@ -223,7 +225,12 @@ let a_tags_node (r : run) =
                   where imported_at >= $1 and imported_at <= $2 and jsonb_array_length(tags) < 50) a \
             where (t->>0 = 'a' or (t->>0 = 'A' and kind = 1111)) and split_part(t->>1, ':', 1) ~ '^[0-9]{1,18}$' and split_part(t->>1, ':', 2) ~* '^[0-9a-f]{64}$'"
            [ Some (string_of_int t1); Some (string_of_int t2) ]);
-      Postgres.exec dbh ("insert into " ^ T.a_tags ^ " (eid, kind, created_at, ref_kind, ref_pubkey, ref_identifier, ref_arg4, imported_at) select * from dag_a_tags_t on conflict do nothing"))
+      Postgres.exec dbh ("insert into " ^ T.a_tags ^ " (eid, kind, created_at, ref_kind, ref_pubkey, ref_identifier, ref_arg4, imported_at) select * from dag_a_tags_t on conflict do nothing");
+      Postgres.exec dbh
+        "insert into reads_interactions (pubkey, eid) \
+         select distinct ce.pubkey, rv.eid from dag_a_tags_t t, event ce, reads_versions rv \
+         where t.kind = 1111 and t.ref_kind = 30023 and ce.id = t.id and rv.pubkey = t.ref_pubkey and rv.identifier = t.ref_identifier \
+         on conflict do nothing")
 
 let words (s : string) : int =
   let n = ref 0 and inword = ref false in
@@ -272,12 +279,19 @@ let reads_node (r : run) =
                   [%pgsql dbh
                     "update reads_12_68c6bbfccd set latest_created_at = $created_at, latest_eid = $eid, words = $words, lang = $lang, lang_prob = $lang_prob, image = $image, summary = $summary \
                      where pubkey = $pubkey and identifier = $identifier"]);
-          (* the kind 1/6/7 `e` tags that reached this version before it was stored (migration 2007) *)
+          (* the kind 1/6/7 `e` tags that reached this version before it was stored (migration 2007),
+             and the comments (kind 1111) in the article's thread (migration 2009) *)
           ignore
             [%pgsql dbh
               "insert into reads_interactions (pubkey, eid) \
                select distinct bt.pubkey, bt.arg1 from basic_tags_6_62c3d17c2f bt \
                where bt.arg1 = $eid and bt.tag = 'e' and bt.kind in (1, 6, 7) \
+               on conflict do nothing"];
+          ignore
+            [%pgsql dbh
+              "insert into reads_interactions (pubkey, eid) \
+               select distinct ce.pubkey, $eid::bytea from a_tags_1_7d98c5333f at, event ce \
+               where at.ref_kind = 30023 and at.ref_pubkey = $pubkey and at.ref_identifier = $identifier and at.kind = 1111 and ce.id = at.eid \
                on conflict do nothing"])
         rows);
   (* phase 2: zaps *)
