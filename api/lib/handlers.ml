@@ -3082,13 +3082,17 @@ let long_form_content_thread_view (ctx : ctx) (kw : Kw.t) : outcome =
                   let parents = Queries.thread_parents c ~event_id:(Hex_util.decode_exn eid) in
                   let parent_msgs = if parents = [] then [] else rmfp c ~user_pubkey (List.map fst parents) in
                   let replies = Queries.lfc_replies c ~pubkey ~identifier ~since ~until ~limit ~offset in
-                  (* Julia keeps only replies whose e/a tags are all "root" markers *)
+                  (* Julia keeps only replies whose e/a tags are all "root" markers; a NIP-22 comment
+                     (kind 1111) has no markers: it is direct when made on the article itself *)
                   let tags = if replies = [] then [] else Queries.event_tags_of c ~event_ids_json:(hex_list_json (List.map fst replies)) in
+                  let address = Printf.sprintf "%d:%s:%s" Nostr.kind_long_form_content (Hex_util.encode pubkey) identifier in
                   let is_direct reid =
                     match List.assoc_opt reid tags with
                     | None -> false
-                    | Some t -> (
+                    | Some (k, t) -> (
                         match Yojson.Safe.from_string t with
+                        | `List tags when k = Nostr.kind_comment ->
+                            Nostr.comment_on_address (List.filter_map (function `List tg -> Some tg | _ -> None) tags) ~address
                         | `List tags ->
                             not
                               (List.exists

@@ -1321,23 +1321,32 @@ let event_replies (c : Db.cache Db.conn) ~event_id ~since ~until ~limit ~offset 
      where event_id = $event_id and reply_created_at >= $since and reply_created_at <= $until order by reply_created_at desc limit $limit offset $offset"]
   |> List.filter_map (function Some e, Some t -> Some (e, t) | _ -> None)
 
-(* app.jl long_form_content_replies (before the root-tag filter) *)
+(* app.jl long_form_content_replies (before the root-tag filter), plus NIP-22 comments (kind 1111):
+   the replies stored under a version of the article (event_replies), and the kind 1 and 1111
+   events whose a tag names it (a_tags; a comment's uppercase A root tag too). Of the comments
+   only those made on the article itself (Nostr.comment_on_address: lowercase k 30023 or a naming
+   it) are taken here, so the comments on comments in its thread do not use up the page. *)
 let lfc_replies (c : Db.cache Db.conn) ~pubkey ~identifier ~since ~until ~limit ~offset : (string * int64) list =
   let dbh = Db.raw c in
   let since = i64 since and until = i64 until and limit = i64 limit and offset = i64 offset in
+  let address = Printf.sprintf "%d:%s:%s" Nostr.kind_long_form_content (Hex_util.encode pubkey) identifier in
   [%pgsql dbh
     "with a as (select er.reply_event_id as eid, er.reply_created_at as created_at from reads_versions rv, event_replies er \
                 where rv.pubkey = $pubkey and rv.identifier = $identifier and rv.eid = er.event_id and er.reply_created_at >= $since and er.reply_created_at <= $until), \
           b as (select at.eid, at.created_at from a_tags at \
-                where at.kind = 1 and at.ref_kind = 30023 and at.ref_pubkey = $pubkey and at.ref_identifier = $identifier and at.created_at >= $since and at.created_at <= $until) \
+                where (at.kind = 1 \
+                       or (at.kind = 1111 and exists (select 1 from event ev where ev.id = at.eid \
+                             and (ev.tags @> '[[\"k\", \"30023\"]]'::jsonb or ev.tags @> jsonb_build_array(jsonb_build_array('a', $address::text)))))) \
+                  and at.ref_kind = 30023 and at.ref_pubkey = $pubkey and at.ref_identifier = $identifier and at.created_at >= $since and at.created_at <= $until) \
      select encode(eid, 'hex'), created_at from ((select * from a) union (select * from b)) u order by created_at desc limit $limit offset $offset"]
   |> List.filter_map (function Some e, Some t -> Some (e, t) | _ -> None)
 
-let event_tags_of (c : Db.cache Db.conn) ~(event_ids_json : string) : (string * string) list =
+(* id (hex) -> (kind, tags as JSON text) *)
+let event_tags_of (c : Db.cache Db.conn) ~(event_ids_json : string) : (string * (int * string)) list =
   let dbh = Db.raw c in
   [%pgsql dbh
-    "select encode(id, 'hex'), tags::text from events where id = any(array(select decode(a::text, 'hex') from jsonb_array_elements_text($event_ids_json::jsonb) x(a)))"]
-  |> List.filter_map (function Some i, Some t -> Some (i, t) | _ -> None)
+    "select encode(id, 'hex'), kind, tags::text from events where id = any(array(select decode(a::text, 'hex') from jsonb_array_elements_text($event_ids_json::jsonb) x(a)))"]
+  |> List.filter_map (function Some i, Some k, Some t -> Some (i, (Int64.to_int k, t)) | _ -> None)
 
 let scored_media_eids (c : Db.cache Db.conn) ~pubkey ~limit : string list =
   let dbh = Db.raw c in

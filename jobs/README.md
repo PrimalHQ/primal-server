@@ -39,8 +39,8 @@ the nodes, in this order:
 | `basic_tags` | 1 day | | `basic_tags_6_62c3d17c2f`: `p`/`P`/`e` tags with a 64-hex argument (events with under 50 tags); `reads_interactions` for kind 1/6/7 `e` tags pointing at a stored article version |
 | `zap_receipts` | 1 day | | kind 9735 through the importer's zap-receipt indexer (`zap_receipts_1_9fe40119b2`) |
 | `poll_stats` | 1 day | | poll statistics of polls referenced by kind 1018/9735 events (only with `dag_poll_votes_enabled`) |
-| `a_tags` | 90 days, sequential, 8 parallel Postgres workers | | `a_tags_1_7d98c5333f` |
-| `reads` | 90 days, 5 phases | | `reads_12_68c6bbfccd`: articles (kind 30023 with `d` and `published_at`; language from `Langid`), then their zaps, likes, direct replies and reposts |
+| `a_tags` | 90 days, sequential, 8 parallel Postgres workers | | `a_tags_1_7d98c5333f`: every `a` tag, and the uppercase `A` (thread root) of a NIP-22 comment (kind 1111), so an article's whole comment thread is found by its address (migration `4002` added the comments imported before) |
+| `reads` | 90 days, 5 phases | | `reads_12_68c6bbfccd`: articles (kind 30023 with `d` and `published_at`; language from `Langid`), then their zaps, likes, direct replies (kind 1 with every `e`/`a` tag marked `root`; kind 1111 comments made on the article itself: lowercase `k` 30023 or an `a` naming it) and reposts |
 | `pubkey_media_cnt` | 90 days | | `pubkey_stats.media_cnt` (added to) |
 | `pubkey_content_zap_cnt` | 90 days | | `pubkey_stats.content_zap_cnt` (added to) |
 | `advsearch` | 1 day | 30 days | `advsearch_5_d7da6f551e`: search vectors of content, hashtags, reply target, mentions, media/link filters and URLs (kinds 1, 20, 1068, 1111, 6969, 30023, 34235, 34236; content up to 200 kB) |

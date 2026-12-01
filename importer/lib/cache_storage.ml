@@ -649,6 +649,8 @@ let rec parse_parent_eid (est : est) (e : Nostr.t) : string option =
   | None -> parse_parent_eid_uncached est e
 
 and parse_parent_eid_uncached (est : est) (e : Nostr.t) : string option =
+  if e.kind = Nostr.kind_comment then parse_comment_parent_eid est e
+  else
   let last_with f =
     List.fold_left
       (fun acc tg -> if f tg then match parse_eid_of_tag est tg with Some _ as r -> r | None -> acc else acc)
@@ -676,6 +678,18 @@ and parse_parent_eid_uncached (est : est) (e : Nostr.t) : string option =
           last_with (fun tg ->
               (match Nostr.tag_name tg with Some ("e" | "a") -> true | _ -> false)
               && (Nostr.tag_len tg < 4 || Nostr.tag_field tg 3 <> Some "mention")))
+
+(* NIP-22 (kind 1111): the parent is the lowercase e tag's event, else the current version of the
+   lowercase a tag's address; no markers, and the relay hint/pubkey fields are optional (a top-level
+   comment on an article often has only ["a", "30023:<pubkey>:<d>", <relay>]). The uppercase root
+   tags are not parents. *)
+and parse_comment_parent_eid (est : est) (e : Nostr.t) : string option =
+  match Option.bind (Nostr.last_tag_value e.tags "e") decode32 with
+  | Some _ as r -> r
+  | None -> (
+      match Option.bind (Nostr.last_tag_value e.tags "a") parse_a_tag with
+      | Some (kind, pubkey, identifier) -> lookup_parametrized_replaceable_event est ~kind ~pubkey ~identifier
+      | None -> None)
 
 (* {1 Core storage operations} *)
 

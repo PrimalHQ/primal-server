@@ -208,6 +208,9 @@ let poll_stats_node (r : run) =
         let polls = [%pgsql dbh "select distinct bt.arg1 from basic_tags_6_62c3d17c2f bt where bt.imported_at >= $t1 and bt.imported_at <= $t2 and bt.tag = 'e' and bt.kind in (1018, 9735)"] in
         List.iter (fun poll_id -> ignore (DI.update_single_poll_stats est poll_id)) polls)
 
+(* every a tag, and the uppercase A (root of the thread) of a NIP-22 comment (kind 1111): an article's
+   comments, including the comments on comments, are found by its address. A comment's A and a
+   naming the same address make one row (the unique key has no tag name). *)
 let a_tags_node (r : run) =
   process_segments r ~cov:(T.cov T.a_tags) ~step:(90 * day) ~sequential:true ~parallel_workers:8 (fun est t1 t2 ->
       let dbh = est.CS.dbh in
@@ -218,7 +221,7 @@ let a_tags_node (r : run) =
                    split_part(t->>1, ':', 3) as ref_identifier, coalesce(t->>4, '') as ref_arg4, imported_at \
             from (select id, kind, created_at, jsonb_array_elements(tags) as t, imported_at from event \
                   where imported_at >= $1 and imported_at <= $2 and jsonb_array_length(tags) < 50) a \
-            where t->>0 = 'a' and split_part(t->>1, ':', 1) ~* '^[0-9]+$' and split_part(t->>1, ':', 2) ~* '^[0-9a-f]{64}$'"
+            where (t->>0 = 'a' or (t->>0 = 'A' and kind = 1111)) and split_part(t->>1, ':', 1) ~ '^[0-9]{1,18}$' and split_part(t->>1, ':', 2) ~* '^[0-9a-f]{64}$'"
            [ Some (string_of_int t1); Some (string_of_int t2) ]);
       Postgres.exec dbh ("insert into " ^ T.a_tags ^ " (eid, kind, created_at, ref_kind, ref_pubkey, ref_identifier, ref_arg4, imported_at) select * from dag_a_tags_t on conflict do nothing"))
 
@@ -296,7 +299,8 @@ let reads_node (r : run) =
           "with a as (select rv.pubkey, rv.identifier, count(1) as cnt from reads_versions rv, basic_tags_6_62c3d17c2f bt \
                       where bt.imported_at >= $t1 and bt.imported_at <= $t2 and bt.kind = 7 and bt.arg1 = rv.eid group by (rv.pubkey, rv.identifier)) \
            update reads_12_68c6bbfccd set likes = likes + a.cnt from a where reads_12_68c6bbfccd.pubkey = a.pubkey and reads_12_68c6bbfccd.identifier = a.identifier"]);
-  (* phase 4: replies (direct ones: every e/a tag of the reply marked root) *)
+  (* phase 4: replies (direct ones: every e/a tag of the reply marked root; a NIP-22 comment, kind
+     1111, made on the article itself: Nostr.comment_on_address) *)
   process_segments r ~cov:(T.cov T.reads ^ "/4") ~step (fun est t1 t2 ->
       let dbh = est.CS.dbh in
       let t1 = i64 t1 and t2 = i64 t2 in
@@ -305,7 +309,7 @@ let reads_node (r : run) =
           "with a as (select rv.pubkey, rv.identifier, er.reply_event_id from reads_versions rv, event_replies er \
                       where rv.eid = er.event_id and er.reply_created_at >= $t1 and er.reply_created_at <= $t2), \
                 b as (select at.ref_pubkey as pubkey, at.ref_identifier as identifier, at.eid as reply_event_id from a_tags_1_7d98c5333f at \
-                      where at.kind = 1 and at.ref_kind = 30023 and at.created_at >= $t1 and at.created_at <= $t2) \
+                      where (at.kind = 1 or at.kind = 1111) and at.ref_kind = 30023 and at.created_at >= $t1 and at.created_at <= $t2) \
            select * from ((select * from a) union all (select * from b)) c order by (c.pubkey, c.identifier)"]
       in
       let seen = Hashtbl.create 64 in
@@ -314,11 +318,16 @@ let reads_node (r : run) =
           match row with
           | Some pubkey, Some identifier, Some reid when not (Hashtbl.mem seen reid) -> (
               Hashtbl.replace seen reid ();
-              match [%pgsql dbh "select tags::text from event where id = $reid"] with
-              | tags :: _ ->
+              match [%pgsql dbh "select kind, tags::text from event where id = $reid"] with
+              | (kind, tags) :: _ ->
                   let tags = CSE.tags_of_json (Option.value tags ~default:"[]") in
-                  let indirect = List.exists (fun tg -> match tg with `String ("e" | "a") :: _ -> Nostr.tag_len tg < 4 || Nostr.tag_field tg 3 <> Some "root" | _ -> false) tags in
-                  if not indirect then ignore [%pgsql dbh "update reads_12_68c6bbfccd set replies = replies + 1 where pubkey = $pubkey and identifier = $identifier"]
+                  let direct =
+                    if kind = i64 Nostr.kind_comment then
+                      Nostr.comment_on_address tags
+                        ~address:(Printf.sprintf "%d:%s:%s" Nostr.kind_long_form_content (Hex_util.encode pubkey) identifier)
+                    else not (List.exists (fun tg -> match tg with `String ("e" | "a") :: _ -> Nostr.tag_len tg < 4 || Nostr.tag_field tg 3 <> Some "root" | _ -> false) tags)
+                  in
+                  if direct then ignore [%pgsql dbh "update reads_12_68c6bbfccd set replies = replies + 1 where pubkey = $pubkey and identifier = $identifier"]
               | [] -> ())
           | _ -> ())
         rows);

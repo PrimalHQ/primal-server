@@ -54,6 +54,36 @@ let kind_video_short_form = 34236
 let kind_comment = 1111
 let kind_live_event_mutelist = 10555
 
+(* {1 NIP-22 comments} (kind 1111)
+
+   Uppercase tags (E, A, I, K, P) name the root of the thread, lowercase ones (e, a, i, k, p) the
+   parent; there are no NIP-10 markers, and the relay hint and pubkey fields are optional. *)
+
+(* the value of the last [name] tag *)
+let last_tag_value (tags : tag list) (name : string) : string option =
+  List.fold_left (fun acc tg -> if tag_name tg = Some name then match tag_field tg 1 with Some _ as v -> v | None -> acc else acc) None tags
+
+(* "kind:pubkey:identifier" as (kind, lowercase pubkey hex, identifier) *)
+let split_address (s : string) : (string * string * string) option =
+  match String.split_on_char ':' s with
+  | kind :: pk :: rest -> Some (kind, String.lowercase_ascii pk, String.concat ":" rest)
+  | _ -> None
+
+(* A comment made directly on the addressable event [address] ("kind:pubkey hex:identifier"), not on
+   another comment of its thread: its parent is that address (a lowercase a tag naming it) or of
+   that address's kind (the lowercase k tag). *)
+let comment_on_address (tags : tag list) ~(address : string) : bool =
+  match split_address address with
+  | None -> false
+  | Some ((kind, _, _) as want) ->
+      List.exists
+        (fun tg ->
+          match (tag_name tg, tag_field tg 1) with
+          | Some "a", Some v -> split_address v = Some want
+          | Some "k", Some v -> v = kind
+          | _ -> false)
+        tags
+
 (* Canonical NIP-01 serialization for the event id.
 
    The id is sha256 of the compact JSON array [0, pubkey_hex, created_at, kind, tags,

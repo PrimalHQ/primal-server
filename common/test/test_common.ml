@@ -74,6 +74,36 @@ let test_nip19_npub () =
   | Some (Bech32.Npub pk) -> Alcotest.(check string) "npub pubkey" expected (Hex_util.encode pk)
   | _ -> Alcotest.fail "npub did not decode to Npub"
 
+(* NIP-22 comments: parent tag values and "made on the article itself" (real tag shapes seen on the
+   cache hosts, 2026-12-01). *)
+let test_nip22_comments () =
+  let tg l = List.map (fun s -> `String s) l in
+  let pk = "b7ed68b062de6b4a12e51fd5285c1e1e0ed0e5128cda93ab11b4150b55ed32fc" in
+  let address = "30023:" ^ pk ^ ":argumentation-ethics-in-lean" in
+  let id1 = String.make 64 'a' and id2 = String.make 64 'b' in
+  let check name want tags = Alcotest.(check bool) name want (Nostr.comment_on_address tags ~address) in
+  (* top-level, the usual form: A, a, E, K, e (version), k *)
+  check "A a E K e k30023" true
+    [ tg [ "A"; address; "wss://nos.lol/" ]; tg [ "a"; address; "wss://nos.lol/" ]; tg [ "E"; id1 ]; tg [ "K"; "30023" ];
+      tg [ "e"; id1; "wss://nos.lol/"; pk ]; tg [ "k"; "30023" ] ];
+  (* top-level with only the a tag (two fields) and no k *)
+  check "A a2 (no k)" true [ tg [ "A"; address ]; tg [ "a"; address ] ];
+  (* the a tag's pubkey in uppercase hex *)
+  check "a with uppercase pubkey" true [ tg [ "a"; "30023:" ^ String.uppercase_ascii pk ^ ":argumentation-ethics-in-lean" ] ];
+  (* top-level with only e (version) and k *)
+  check "A K e k30023" true [ tg [ "A"; address ]; tg [ "K"; "30023" ]; tg [ "e"; id1; ""; pk ]; tg [ "k"; "30023" ] ];
+  (* a comment on a comment: same root, parent kind 1111 *)
+  check "comment on a comment" false [ tg [ "A"; address ]; tg [ "K"; "30023" ]; tg [ "e"; id2; ""; pk ]; tg [ "k"; "1111" ] ];
+  (* the root tags alone are not the parent *)
+  check "root tags only" false [ tg [ "A"; address ]; tg [ "K"; "30023" ] ];
+  (* another article's a tag *)
+  check "other address" false [ tg [ "a"; "30023:" ^ pk ^ ":other" ] ];
+  (* an identifier with colons *)
+  let address2 = "30023:" ^ pk ^ ":a:b" in
+  Alcotest.(check bool) "identifier with colons" true (Nostr.comment_on_address [ tg [ "a"; address2 ] ] ~address:address2);
+  Alcotest.(check (option string)) "last e" (Some id2) (Nostr.last_tag_value [ tg [ "e"; id1 ]; tg [ "E"; "x" ]; tg [ "e"; id2 ] ] "e");
+  Alcotest.(check (option string)) "no e" None (Nostr.last_tag_value [ tg [ "E"; id1 ]; tg [ "e" ] ] "e")
+
 (* Phase slots: registration, stuck detection, domain-implicit phase. *)
 let test_phases () =
   let s = Phases.new_slot "test-slot" in
@@ -541,6 +571,7 @@ let () =
           Alcotest.test_case "lnurl lud06" `Quick test_bech32_lnurl;
           Alcotest.test_case "nip19 npub" `Quick test_nip19_npub;
         ] );
+      ("nip22", [ Alcotest.test_case "comments" `Quick test_nip22_comments ]);
       ( "nostr",
         [
           Alcotest.test_case "real events" `Quick test_real_events;

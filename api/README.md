@@ -114,6 +114,11 @@ Behaviour worth knowing:
   (`usecache`, default true); otherwise it sends a NIP-90 job request
   (kind 5300, signed with `dvm_requester_seckey`) to `dvm_relays` plus the handler's relay and waits
   up to the `timeout` kwarg (default 10 s) for the result.
+- `long_form_content_thread_view` answers the article, its thread parents and its direct replies:
+  kind 1 notes whose `e`/`a` tags are all marked `root`, and NIP-22 comments (kind 1111) made on the
+  article itself (lowercase `k` 30023 or an `a` tag naming it; found by the reply links of its
+  versions and by `a_tags`, which holds a comment's uppercase `A` root too). Comments on comments are
+  left to `thread_view` of their parent.
 - `import_events` sends events to the importer's import listener (`import_events_line_server`); with
   that key `null` it answers with EOSE only.
 - **Replication.** `set_notifications_seen`, `reset_directmsg_count` and `reset_directmsg_counts`
