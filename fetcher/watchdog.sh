@@ -36,7 +36,11 @@ count="$(printf '%s' "$st" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["counters"]["message_count"])
 except Exception: print("")' 2>/dev/null)"
 prev_count=""; prev_fail=0
+# the state is "<count> <fails>", "-" for no count: an empty first field would let read shift the
+# fail count into prev_count, and a status that never answered again never restarted anything
 [[ -f "$STATE" ]] && read -r prev_count prev_fail < "$STATE"
+[[ "$prev_count" == "-" ]] && prev_count=""
+prev_fail="${prev_fail:-0}"
 fail=0
 if [[ -z "$count" ]]; then fail=1; reason="status not answering"
 elif [[ -n "$prev_count" && "$count" == "$prev_count" ]]; then fail=1; reason="message_count unchanged ($count)"
@@ -45,10 +49,10 @@ if (( fail )); then
   if (( prev_fail >= 1 )); then
     echo "$now RESTART: $reason twice in a row" >> "$LOG"
     systemctl --user restart "$UNIT.service" >> "$LOG" 2>&1
-    echo "${count:-} 0" > "$STATE"
+    echo "${count:--} 0" > "$STATE"
   else
     echo "$now warning: $reason" >> "$LOG"
-    echo "${count:-} 1" > "$STATE"
+    echo "${count:--} 1" > "$STATE"
   fi
 else
   echo "$count 0" > "$STATE"
