@@ -376,6 +376,31 @@ let test_user_search_tsquery () =
   chk "no word" " :*&| " None;
   chk "email-ish" "bob@primal.net" (Some "'bob':* & 'primal':* & 'net':*")
 
+(* the trending feed's page: dropped rows and repeated authors are made up for by later rows *)
+let test_fill_page () =
+  let module H = Primal_api.Handlers in
+  let page ~limit ~all ~dropped =
+    let fetched = ref [] in
+    let fetch n = fetched := n :: !fetched; List.filteri (fun i _ -> i < n) all in
+    let keep rows = H.first_per ~key:fst (List.filter (fun (_, id) -> not (dropped id)) rows) in
+    let kept = H.fill_page ~limit ~fetch ~keep in
+    (List.map snd kept, List.rev !fetched)
+  in
+  let chk name want got = Alcotest.(check (pair (list int) (list int))) name want got in
+  let distinct = List.init 100 (fun i -> (string_of_int i, i)) in
+  chk "nothing dropped: one fetch" (List.init 8 Fun.id, [ 8 ]) (page ~limit:4 ~all:distinct ~dropped:(fun _ -> false));
+  chk "top rows dropped" ([ 14; 15 ], [ 4; 8; 16 ]) (page ~limit:2 ~all:distinct ~dropped:(fun id -> id < 14));
+  (* ten dropped notes by two authors come first: the fetch isn't taken for a short one *)
+  let worm = List.init 10 (fun i -> ((if i mod 2 = 0 then "w0" else "w1"), i)) @ List.init 100 (fun i -> (string_of_int i, 10 + i)) in
+  chk "repeated authors dropped" ([ 10; 11; 12; 13; 14; 15 ], [ 4; 8; 16 ]) (page ~limit:2 ~all:worm ~dropped:(fun id -> id < 10));
+  (* an author's dropped note leaves room for their next one *)
+  chk "author's next note" ([ 1; 2 ], [ 4 ]) (page ~limit:2 ~all:[ ("a", 0); ("a", 1); ("b", 2) ] ~dropped:(fun id -> id = 0));
+  chk "one per author" ([ 0; 2 ], [ 4 ]) (page ~limit:2 ~all:[ ("a", 0); ("a", 1); ("b", 2) ] ~dropped:(fun _ -> false));
+  chk "no rows" ([], [ 4 ]) (page ~limit:2 ~all:[] ~dropped:(fun _ -> false));
+  let many = List.init 5000 (fun i -> (string_of_int i, i)) in
+  chk "stops at 1000 rows" ([], [ 40; 80; 160; 320; 640; 1000 ]) (page ~limit:20 ~all:many ~dropped:(fun _ -> true));
+  chk "limit 1000" ([], [ 1000 ]) (page ~limit:1000 ~all:many ~dropped:(fun _ -> true))
+
 let () =
   Alcotest.run "primal_api"
     [
@@ -412,5 +437,6 @@ let () =
           Alcotest.test_case "fixup live p tags" `Quick test_fixup;
           Alcotest.test_case "funcall names" `Quick test_funcall_names;
           Alcotest.test_case "user_search tsquery" `Quick test_user_search_tsquery;
+          Alcotest.test_case "fill page" `Quick test_fill_page;
         ] );
     ]

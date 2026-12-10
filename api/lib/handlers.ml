@@ -1580,6 +1580,22 @@ type scored_args = {
 
 module SS = Set.Make (String)
 
+(* the first element of each key, in order *)
+let first_per ~(key : 'a -> string) (l : 'a list) : 'a list =
+  List.rev (fst (List.fold_left (fun (acc, seen) x -> if SS.mem (key x) seen then (acc, seen) else (x :: acc, SS.add (key x) seen)) ([], SS.empty) l))
+
+(* Rows until [limit] of them are kept: [fetch n] is the first n rows, [keep] what is left of them
+   after the filters. Only a short fetch means that there are no more rows; a short result of [keep]
+   never does. The first fetch is already twice the limit, as some rows are nearly always dropped. *)
+let fill_page ~(limit : int) ~(fetch : int -> 'a list) ~(keep : 'a list -> 'a list) : 'a list =
+  let max_rows = 1000 in
+  let rec go n =
+    let rows = fetch n in
+    let kept = keep rows in
+    if List.length rows < n || List.length kept >= limit || n >= max_rows then kept else go (min max_rows (n * 2))
+  in
+  go (max limit (min max_rows (limit * 2)))
+
 (* app_ext.jl scored_content *)
 let scored_content (ctx : ctx) (a : scored_args) : string list option =
   let limit = min 50 a.limit in
@@ -1600,32 +1616,28 @@ let scored_content (ctx : ctx) (a : scored_args) : string list option =
     let hex = Hex_util.encode in
     with_cache ctx (fun c ->
         let domains_json = Yojson.Safe.to_string (`List (List.map (fun d -> `String d) ctx.cfg.trending_blocked_domains)) in
-        let rec loop n =
-          let rows =
-            if a.scope_pubkeys = [] then
-              if a.group_by_pubkey then
-                Queries.scored_global_grouped c ~field ~created_after ~user_pubkey:a.user_pubkey ~n ~offset:a.offset ~gm_mode:a.gm_mode ~kinds_json
-              else if a.kinds <> None && a.timeframe = "latest" then
-                Queries.latest_global_kinds c ~created_after ~kinds_json:(Option.get kinds_json) ~n ~offset:a.offset
-              else Queries.scored_global c ~field ~created_after ~since ~until:a.until ~user_pubkey:a.user_pubkey ~n ~offset:a.offset ~kinds_json
-            else
-              Queries.scored_by_pubkeys c ~field ~created_after ~since ~until:a.until ~pubkeys_json:(Queries.hexes_json a.scope_pubkeys) ~n
-                ~offset:a.offset
-          in
-          (* Julia: one event per author in the global branch (pkseen) *)
-          let rows =
-            if a.scope_pubkeys = [] then
-              List.rev (fst (List.fold_left (fun (acc, seen) (r : Queries.scored_row) -> if SS.mem r.s_pubkey seen then (acc, seen) else (r :: acc, SS.add r.s_pubkey seen)) ([], SS.empty) rows))
-            else rows
-          in
+        let fetch n =
+          if a.scope_pubkeys = [] then
+            if a.group_by_pubkey then
+              Queries.scored_global_grouped c ~field ~created_after ~user_pubkey:a.user_pubkey ~n ~offset:a.offset ~gm_mode:a.gm_mode ~kinds_json
+            else if a.kinds <> None && a.timeframe = "latest" then
+              Queries.latest_global_kinds c ~created_after ~kinds_json:(Option.get kinds_json) ~n ~offset:a.offset
+            else Queries.scored_global c ~field ~created_after ~since ~until:a.until ~user_pubkey:a.user_pubkey ~n ~offset:a.offset ~kinds_json
+          else
+            Queries.scored_by_pubkeys c ~field ~created_after ~since ~until:a.until ~pubkeys_json:(Queries.hexes_json a.scope_pubkeys) ~n
+              ~offset:a.offset
+        in
+        let keep rows =
           let posts_json =
             Yojson.Safe.to_string (`List (List.map (fun (r : Queries.scored_row) -> `List [ `String (hex r.s_event_id); `String (hex r.s_pubkey) ]) rows))
           in
           let pass = if rows = [] then SS.empty else SS.of_list (Queries.scored_pass c ~posts_json ~domains_json) in
-          let filtered = List.filter (fun (r : Queries.scored_row) -> SS.mem (hex r.s_event_id) pass) rows in
-          if List.length rows < n || List.length filtered >= limit || n * 2 > 1000 then filtered else loop (n * 2)
+          let passed = List.filter (fun (r : Queries.scored_row) -> SS.mem (hex r.s_event_id) pass) rows in
+          (* Julia: one event per author in the global branch (pkseen); of the ones that pass, so
+             that an author's deleted note doesn't take the place of their next one *)
+          if a.scope_pubkeys = [] then first_per ~key:(fun (r : Queries.scored_row) -> r.s_pubkey) passed else passed
         in
-        let filtered = loop limit in
+        let filtered = fill_page ~limit ~fetch ~keep in
         let posts = List.stable_sort (fun (x : Queries.scored_row) y -> compare y.s_value x.s_value) filtered |> List.filteri (fun i _ -> i < limit) in
         let posts_json =
           Yojson.Safe.to_string (`List (List.map (fun (r : Queries.scored_row) -> `List [ `String (hex r.s_event_id); `Int (Int64.to_int r.s_value) ]) posts))
