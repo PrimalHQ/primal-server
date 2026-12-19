@@ -1080,8 +1080,73 @@ let ext_video_note (est : CS.est) (e : Nostr.t) : unit =
 
 (* Julia ext_preimport_check: !(pubkey in Filterlist.import_pubkey_blocked) — read the local
    filterlist. *)
+(* {1 domain deny-list} (config domain_denylist; not in Julia; Domain_denylist has the folding)
+
+   An event of the configured kinds that names a domain of blocked_domains is not imported, so no
+   notification or push comes from it, and it is recorded in the membership filterlist (event, spam).
+   An author who is not established (human, and an event of theirs imported over established_days
+   ago) is blocked as well (pubkey, spam) and marked not human: a fresh scam account sends nothing
+   more. An established author keeps their account; only the note is dropped, and their profile
+   (kind 0) is kept, since a profile can't be partly dropped. *)
+
+(* the text a client shows of [e]: a profile's string fields, else the content *)
+let denylist_text (e : Nostr.t) : string =
+  if e.kind = Nostr.kind_set_metadata then
+    match Yojson.Safe.from_string e.content with
+    | `Assoc l -> String.concat " " (List.filter_map (function _, `String s -> Some s | _ -> None) l)
+    | _ -> e.content
+    | exception _ -> e.content
+  else e.content
+
+let established_author (est : CS.est) (d : CS.domain_denylist) (pubkey : string) : bool =
+  ext_is_human est pubkey
+  &&
+  let dbh = est.CS.dbh and before = i64 (current_time () - (d.established_days * 86400)) in
+  [%pgsql dbh "select 1 from event where pubkey = $pubkey and imported_at < $before limit 1"] <> []
+
+(* true: import [e] *)
+let domain_denylist_check (est : CS.est) (e : Nostr.t) : bool =
+  match est.CS.cfg.CS.domain_denylist with
+  | None -> true
+  | Some d when not (List.mem e.kind d.kinds) -> true
+  | Some d -> (
+      try
+        match Domain_denylist.find (Domain_denylist.domains ~refresh_s:d.refresh_s est.CS.mem_dbh) (denylist_text e) with
+        | None -> true
+        | Some domain ->
+            let established = established_author est d e.pubkey in
+            let who = if established then "established" else "new or not human" in
+            if established && e.kind = Nostr.kind_set_metadata then begin
+              Printf.printf "%s [importer] domain denylist: %s in the profile of %s (%s), kept\n%!"
+                (Procinfo.timestamp ()) domain (Hex_util.encode e.pubkey) who;
+              true
+            end
+            else begin
+              let mem_dbh = est.CS.mem_dbh in
+              let comment = Printf.sprintf "domain denylist: %s" domain in
+              Filterlist.block ~mem_dbh ~target:e.id ~target_type:Event ~grp:Spam ~comment ();
+              if not established then begin
+                Filterlist.block ~mem_dbh ~target:e.pubkey ~target_type:Pubkey ~grp:Spam ~comment ();
+                CS.add_human_override est ~pubkey:e.pubkey ~is_human:false ~source:"domain_denylist";
+                Lean.Ttl.remove import_blocked_cache e.pubkey;
+                Lean.Ttl.remove human_cache (e.pubkey, !humaness_threshold)
+              end;
+              Printf.printf "%s [importer] domain denylist: %s in kind %d %s by %s (%s): dropped%s\n%!"
+                (Procinfo.timestamp ()) domain e.kind (Hex_util.encode e.id) (Hex_util.encode e.pubkey) who
+                (if established then "" else ", author blocked");
+              false
+            end
+      with
+      | Eio.Cancel.Cancelled _ as ex -> raise ex
+      | ex when Postgres.is_connection_error ex -> raise ex (* the worker reconnects *)
+      | ex ->
+          (* fail open: a lookup error must not stop imports *)
+          Printf.eprintf "domain denylist: %s\n%!" (Printexc.to_string ex);
+          true)
+
 let ext_preimport_check (est : CS.est) (e : Nostr.t) : bool =
-  not (cached est import_blocked_cache e.pubkey (fun () -> Filterlist.is_import_pubkey_blocked est.CS.dbh e.pubkey))
+  (not (cached est import_blocked_cache e.pubkey (fun () -> Filterlist.is_import_pubkey_blocked est.CS.dbh e.pubkey)))
+  && domain_denylist_check est e
 
 (* Julia import_reporting (NIP-56): a whitelisted reporter's kind-1984 report blocks the
    reported pubkeys/events on the membership filterlist. The report type lives in the tag's 3rd

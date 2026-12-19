@@ -253,6 +253,53 @@ let test_nip05_guard () =
   Alcotest.(check (option string)) "bare domain" None (local "@primal.net");
   Alcotest.(check (option string)) "lookalike domain" None (local "primal@pr\xd1\x96mal.net")
 
+(* the domain deny-list's folding and matching (the list itself is read from the membership DB) *)
+let test_domain_denylist () =
+  let module D = Primal_common.Domain_denylist in
+  let module CS = Primal_importer.Cache_storage in
+  let doms = [ "primalcheck.com"; "primal.help" ] in
+  let hit name want text = Alcotest.(check (option string)) name want (D.find doms text) in
+  hit "plain link" (Some "primalcheck.com") "You're listed on wSATS Airdrop. https://primalcheck.com/eligibility/";
+  hit "no scheme" (Some "primalcheck.com") "go to primalcheck.com/eligibility";
+  hit "uppercase" (Some "primalcheck.com") "PrimalCheck.COM";
+  hit "subdomain" (Some "primalcheck.com") "https://claim.primalcheck.com";
+  hit "cyrillic p" (Some "primalcheck.com") "\xd1\x80rimalcheck.com";
+  hit "cyrillic a, o, c" (Some "primalcheck.com") "prim\xd0\xb0l\xd1\x81heck.\xd1\x81\xd0\xbem";
+  hit "greek iota" (Some "primalcheck.com") "pr\xce\xb9malcheck.com";
+  hit "fullwidth" (Some "primalcheck.com") "\xef\xbd\x90\xef\xbd\x92imalcheck\xef\xbc\x8ecom";
+  hit "math bold" (Some "primal.help") "\xf0\x9d\x90\xa9rimal.help";
+  hit "zero-width inside" (Some "primalcheck.com") "primal\xe2\x80\x8bcheck.com";
+  hit "ideographic dot" (Some "primal.help") "primal\xe3\x80\x82help";
+  hit "[.]" (Some "primal.help") "primal[.]help";
+  hit "(dot)" (Some "primalcheck.com") "primalcheck(dot)com";
+  hit "blanks around the dot" (Some "primalcheck.com") "primalcheck . com";
+  hit "accented" (Some "primal.help") "pr\xc3\xafmal.help";
+  hit "end of sentence" (Some "primal.help") "see primal.help.";
+  hit "other domain, longer name" None "myprimalcheck.com";
+  hit "other domain, hyphen" None "not-primalcheck.com";
+  hit "other domain, longer tld" None "primalcheck.community";
+  hit "other domain, more labels" None "primal.help.example";
+  hit "not a domain" None "primal help";
+  hit "nothing" None "gm";
+  Alcotest.(check (option string)) "empty list" None (D.find [] "primalcheck.com");
+  Alcotest.(check (option string)) "invalid utf-8" (Some "primal.help") (D.find doms "\xff\xfe primal.help");
+  let canon name want s = Alcotest.(check (option string)) name want (D.canonical s) in
+  canon "plain" (Some "primalcheck.com") "primalcheck.com";
+  canon "url" (Some "primalcheck.com") "https://www.PrimalCheck.com:443/eligibility/";
+  canon "wildcard" (Some "primal.help") "*.primal.help";
+  canon "no dot" None "localhost";
+  canon "bad char" None "primal_check.com";
+  canon "empty label" None "primal..help";
+  canon "leading hyphen" None "-primal.help";
+  let c = Cfg.of_json (Yojson.Safe.from_string base_config) in
+  Alcotest.(check bool) "absent = off" true (c.Cfg.cs.CS.domain_denylist = None);
+  let d = (Cfg.of_json (with_key "domain_denylist" {|{"kinds": [0, 1], "established_days": 30, "refresh_s": 60}|})).Cfg.cs.CS.domain_denylist in
+  Alcotest.(check bool) "parsed" true (d = Some { CS.kinds = [ 0; 1 ]; established_days = 30; refresh_s = 60.0 });
+  Alcotest.(check bool) "refresh under 1 s refused" true
+    (match Cfg.of_json (with_key "domain_denylist" {|{"kinds": [1], "established_days": 30, "refresh_s": 0}|}) with
+    | _ -> false
+    | exception Cfg.Config_error _ -> true)
+
 let () =
   Alcotest.run "importer"
     [
@@ -269,6 +316,7 @@ let () =
           Alcotest.test_case "superseded" `Quick test_superseded;
           Alcotest.test_case "syncer helpers" `Quick test_syncer_helpers;
           Alcotest.test_case "nip05 guard" `Quick test_nip05_guard;
+          Alcotest.test_case "domain denylist" `Quick test_domain_denylist;
         ] );
       ("lnurl", [ Alcotest.test_case "public only" `Quick test_lnurl_public_only ]);
       ("athos", [ Alcotest.test_case "size rule and body cut" `Quick test_athos_size; Alcotest.test_case "config" `Quick test_athos_config ]);

@@ -157,6 +157,21 @@ CREATE TABLE public.event_rebroadcasting (
 
 
 --
+-- Name: blocked_domains; Type: TABLE; Schema: public; Owner: -
+-- (the importer's domain_denylist; added 2026-12-19)
+--
+
+CREATE TABLE public.blocked_domains (
+    domain character varying NOT NULL,
+    added_at bigint NOT NULL,
+    comment character varying
+);
+
+ALTER TABLE ONLY public.blocked_domains
+    ADD CONSTRAINT blocked_domains_pkey PRIMARY KEY (domain);
+
+
+--
 -- Name: filterlist; Type: TABLE; Schema: public; Owner: -
 --
 

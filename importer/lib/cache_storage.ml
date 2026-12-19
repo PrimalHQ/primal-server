@@ -17,6 +17,12 @@ module Notif = Notifications
    premium user). *)
 type nip05_guard = { domain : string; protected_names : string list; new_since : int }
 
+(* The domain deny-list (Domain_denylist, Cache_storage_ext.domain_denylist_check): an event of one
+   of [kinds] whose text names a domain of the membership DB's blocked_domains (read every
+   [refresh_s]) is not imported. Its author is blocked too unless established: human, with an event
+   imported over [established_days] ago. *)
+type domain_denylist = { kinds : int list; established_days : int; refresh_s : float }
+
 type config = {
   verification_enabled : bool;
   verify_zappers : bool;
@@ -30,6 +36,7 @@ type config = {
   download_previews : bool; (* Julia DOWNLOAD_PREVIEWS: queue import_preview_pn nodes for non-media URLs (media host) *)
   lean : Lean.t; (* the import rules (Lean: kind allowlist, kept versions, hook expiry, contact-list versions) *)
   nip05_guard : nip05_guard option; (* None = off *)
+  domain_denylist : domain_denylist option; (* None = off *)
 }
 
 let default_config =
@@ -44,6 +51,7 @@ let default_config =
     download_previews = false;
     lean = Lean.default;
     nip05_guard = None;
+    domain_denylist = None;
   }
 
 (* [dbh] is the cache DB (Julia :p0); [mem_dbh] is the membership DB (Julia :membership),

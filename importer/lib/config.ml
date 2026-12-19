@@ -154,6 +154,7 @@ let from_env () : t =
         download_media = bool_env "IMPORTER_DOWNLOAD_MEDIA" false;
         download_previews = bool_env "IMPORTER_DOWNLOAD_PREVIEWS" false;
         nip05_guard = None;
+        domain_denylist = None;
         lean = Lean.default;
       };
     cache_db = Postgres.cache_conninfo ();
@@ -235,6 +236,22 @@ let nip05_guard_of_json (j : Yojson.Safe.t) : Cache_storage.nip05_guard option =
       | Some _ -> raise (Config_error "nip05_guard: expected an object or null"))
   | _ -> None
 
+(* The optional "domain_denylist" object (absent or null = off): {"kinds": [0, 1, 1111, 30023],
+   "established_days": 30, "refresh_s": 60}. *)
+let domain_denylist_of_json (j : Yojson.Safe.t) : Cache_storage.domain_denylist option =
+  match j with
+  | `Assoc l -> (
+      match List.assoc_opt "domain_denylist" l with
+      | None | Some `Null -> None
+      | Some (`Assoc _ as d) ->
+          let kinds = List.map U.to_int (U.to_list (field d "kinds")) in
+          let established_days = rint d "established_days" and refresh_s = rfloat d "refresh_s" in
+          if established_days < 0 then raise (Config_error "domain_denylist.established_days: at least 0");
+          if refresh_s < 1.0 then raise (Config_error "domain_denylist.refresh_s: at least 1");
+          Some { Cache_storage.kinds; established_days; refresh_s }
+      | Some _ -> raise (Config_error "domain_denylist: expected an object or null"))
+  | _ -> None
+
 (* The optional "athos_push" object: {"mode": "old"|"athos", "url", "secret", "body_max_bytes"
    (optional, default 1500)}. *)
 let athos_of_json (j : Yojson.Safe.t) : athos option =
@@ -309,6 +326,7 @@ let of_json (j : Yojson.Safe.t) : t =
         download_media = rbool j "download_media";
         download_previews = rbool j "download_previews";
         nip05_guard = nip05_guard_of_json j;
+        domain_denylist = domain_denylist_of_json j;
         lean = lean_of_json j;
       };
     cache_db = conninfo_of_json (field j "cache_db");
