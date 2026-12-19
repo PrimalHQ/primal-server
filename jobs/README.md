@@ -149,8 +149,12 @@ its pubkey is stable for a given salt. With the salt `null` the role does not st
 - On every connection to a relay of `dvm_provider_relays` (through `relay_proxy`), each feed
   publishes its NIP-89 handler information (kind 31990, `d` = feed id) or, for a deleted feed, a
   kind-5 deletion of it, plus a NIP-65 relay list (kind 10002; private-LAN relay URLs left out).
-  All carry `created_at = dvm_provider_announce_created_at`, so they are identical on every
-  connection and host: bump it when a feed or the relay list changes.
+  All carry the same `created_at`, so every relay and reconnect gets the same events: the start
+  time (or `dvm_provider_announce_created_at` when later), renewed to the current time once it is
+  7 days old, when every connection announces again. DVM checkers skip old handlers (ours after
+  90 days), and the cache fetchers' live subscriptions pass only events newer than the last one
+  they saw, so the date is never fixed or backdated. A restart re-dates them (a feed change needs
+  no bump).
 - One subscription takes the kind-5300 requests addressed (`#p`) to an active feed. It is re-sent
   every minute; a relay silent for 3 minutes is reconnected, and any failure reconnects after 10 s.
 - A request with a valid signature is answered once even when several relays deliver it (ids kept
@@ -387,7 +391,7 @@ them inert values, e.g. a zero key for `dvm_requester_pubkey`). Exceptions: `dag
 | `dvm_backoff_max_s` | number, optional | dvm_checker | longest backoff of a failing handler (default 21600; 0 = none) |
 | `dvm_provider_keypair_salt` | hex or null | dvm_provider | key salt; `null` = role off |
 | `dvm_provider_relays` | string list | dvm_provider | relays to serve on and answer to |
-| `dvm_provider_announce_created_at` | int | dvm_provider | `created_at` of the announcements |
+| `dvm_provider_announce_created_at` | int | dvm_provider | earliest `created_at` of the announcements (dated when sent) |
 | `dvm_provider_dry_run` | bool | dvm_provider | log instead of publishing and recording |
 | `pg_listener_rate_limit_s` | int | pg_listener | per host/follower (usually 3600) |
 | `pg_listener_log` | bool | pg_listener | log notification counts |

@@ -3,10 +3,15 @@
 
    On every relay connection (dvm_provider_relays, through relay_proxy) each feed announces itself:
    the NIP-89 handler information (kind 31990, d = feed id) for an active feed, a deletion (kind 5)
-   of it for a deleted one, and a NIP-65 relay list (kind 10002) — all with the fixed
-   dvm_provider_announce_created_at, so the events (and their ids) are the same on every connect
-   and every host; the content is serialized in Julia's key order for that. Then one subscription
-   takes the kind-5300 job requests addressed to any active feed (#p).
+   of it for a deleted one, and a NIP-65 relay list (kind 10002) — all with one created_at, so
+   every relay and every reconnect gets the same events (and ids); the content is serialized in
+   Julia's key order. That created_at is the start time (or dvm_provider_announce_created_at when
+   later), renewed to the current time once it is [announce_refresh_s] old, and every connection
+   then announces again ([announce_created_at]). DVM checkers skip handlers whose announcement is
+   old (ours after 90 days): the fixed date used before took Primal's feeds out of the featured
+   list when it aged out. A backdated created_at would not do either: the cache fetchers' live
+   subscriptions start at the newest event they have seen, so relays never pass them an older
+   one. Then one subscription takes the kind-5300 job requests addressed to any active feed (#p).
 
    A request (signature checked; "param max_results" and "param user" honoured, "relays" added to
    the answer relays) is recorded in the membership DB's dvm_usage and answered with a kind-6300
@@ -120,6 +125,16 @@ let announcements ~(created_at : int) ~(relays : string list) (k : keyed) : Nost
   in
   [ main; relay_list ]
 
+(* the announcements' created_at at [now], given the current one ([prev], None at start): kept
+   until it is [announce_refresh_s] old, then [now]; never before [floor]
+   (dvm_provider_announce_created_at) *)
+let announce_refresh_s = 7 * 24 * 3600
+
+let announce_created_at ~(floor : int) ~(prev : int option) (now : int) : int =
+  match prev with
+  | Some p when now - p < announce_refresh_s -> p
+  | _ -> max floor now
+
 (* request ids answered recently (several relays deliver the same request) *)
 let seen : (string, float) Hashtbl.t = Hashtbl.create 1024
 let seen_lock = Mutex.create ()
@@ -212,8 +227,14 @@ let handle_request ~(cfg : Config.t) ~net ~clock ~ctx ~(keyed : keyed list) ~(ba
   end
 
 (* one relay: connect, announce, subscribe, answer; reconnect after 10 s on any failure *)
-let relay_loop ~(cfg : Config.t) ~net ~clock ~ctx ~(keyed : keyed list) ~(stop : unit Promise.t) (url : string) : unit =
-  let announce = List.concat_map (announcements ~created_at:cfg.dvm_provider_announce_created_at ~relays:cfg.dvm_provider_relays) keyed in
+let relay_loop ~(cfg : Config.t) ~net ~clock ~ctx ~(keyed : keyed list) ~(current : int Atomic.t) ~(stop : unit Promise.t) (url : string) : unit =
+  (* the shared created_at, renewed by whichever connection sees it expire first *)
+  let created_at () =
+    let p = Atomic.get current in
+    let n = announce_created_at ~floor:cfg.dvm_provider_announce_created_at ~prev:(Some p) (Utils.current_time ()) in
+    if n <> p then ignore (Atomic.compare_and_set current p n);
+    Atomic.get current
+  in
   let active = List.filter (fun k -> k.f.state = Active) keyed in
   let sub =
     Yojson.Safe.to_string
@@ -226,16 +247,29 @@ let relay_loop ~(cfg : Config.t) ~net ~clock ~ctx ~(keyed : keyed list) ~(stop :
         Switch.run @@ fun sw ->
         let ws = Eio.Time.with_timeout_exn clock 30.0 (fun () -> Ws_client.connect ~tls ?proxy:cfg.relay_proxy ~sw ~net ~clock ~host ~port ~path ()) in
         log "%s: connected" url;
-        if not cfg.dvm_provider_dry_run then List.iter (fun ev -> Ws_client.send_text ws (Printf.sprintf "[\"EVENT\",%s]" (Nostr.to_string ev))) announce;
+        let announce () =
+          let at = created_at () in
+          if not cfg.dvm_provider_dry_run then
+            List.iter
+              (fun ev -> Ws_client.send_text ws (Printf.sprintf "[\"EVENT\",%s]" (Nostr.to_string ev)))
+              (List.concat_map (announcements ~created_at:at ~relays:cfg.dvm_provider_relays) keyed);
+          at
+        in
+        let announced = ref (announce ()) in
         Ws_client.send_text ws sub;
         (* plain blocking reads: cancelling a read (recv_timeout) leaves a TLS flow failed, so
            liveness is a watchdog instead: the subscription is re-sent every minute (the relay
-           answers EOSE), and three silent minutes end the session *)
+           answers EOSE), and three silent minutes end the session. It also announces again
+           when the announcements' created_at is renewed. *)
         let last = ref (Unix.gettimeofday ()) in
         let rec watchdog () =
           Eio.Time.sleep clock 60.0;
           if Unix.gettimeofday () -. !last > 180.0 then log "%s: silent for 3 min, reconnecting" url
           else begin
+            if created_at () <> !announced then begin
+              announced := announce ();
+              log "%s: announced again with created_at %d" url !announced
+            end;
             Ws_client.send_text ws sub;
             watchdog ()
           end
@@ -278,13 +312,15 @@ let run ~(cfg : Config.t) ~net ~clock ~(stop : unit Promise.t) : unit =
       | Some f -> failwith ("dvm_provider: verified-only feed " ^ f.id ^ " is not supported")
       | None -> ());
       let keyed = List.map (keyed ~salt) feeds in
+      let current = Atomic.make (announce_created_at ~floor:cfg.dvm_provider_announce_created_at ~prev:None (Utils.current_time ())) in
+      log "announcements: created_at %d, renewed every %d s" (Atomic.get current) announce_refresh_s;
       List.iter
         (fun k ->
-          let a = announcements ~created_at:cfg.dvm_provider_announce_created_at ~relays:cfg.dvm_provider_relays k in
+          let a = announcements ~created_at:(Atomic.get current) ~relays:cfg.dvm_provider_relays k in
           log "%s %s: pubkey %s, announcement %s" k.f.id (match k.f.state with Active -> "active" | Deleted -> "deleted") (Hex_util.encode k.pubkey)
             (String.concat " " (List.map (fun (e : Nostr.t) -> Printf.sprintf "%d:%s" e.kind (Nostr.id_hex e)) a)))
         keyed;
       let api_cfg = Primal_api.Config.of_json_file cfg.api_config_path in
       Api_context.init ~cfg ~net;
       let ctx = { Primal_api.Handlers.cfg = api_cfg; clock; conn_id = 0; subid = "dvm-provider" } in
-      Fiber.List.iter (relay_loop ~cfg ~net ~clock ~ctx ~keyed ~stop) cfg.dvm_provider_relays
+      Fiber.List.iter (relay_loop ~cfg ~net ~clock ~ctx ~keyed ~current ~stop) cfg.dvm_provider_relays

@@ -107,9 +107,21 @@ let backoff () =
   ignore (B.plan t ~period ~max_s ~now:0.0 [ (a, ()) ]);
   Alcotest.(check bool) "unlisted entries dropped" false (Hashtbl.mem t b)
 
+(* the provider's announcements: dated at start, kept for a week, then dated anew *)
+let announce_created_at () =
+  let f = Dvm_provider.announce_created_at and week = Dvm_provider.announce_refresh_s in
+  let chk = Alcotest.(check int) in
+  let t0 = 1797691800 and floor = 1789689600 in
+  chk "at start: now" t0 (f ~floor ~prev:None t0);
+  chk "kept within the week" t0 (f ~floor ~prev:(Some t0) (t0 + week - 1));
+  chk "renewed after a week" (t0 + week) (f ~floor ~prev:(Some t0) (t0 + week));
+  chk "an old one at start is renewed" t0 (f ~floor ~prev:(Some floor) t0);
+  chk "a later config value wins" (t0 + 100) (f ~floor:(t0 + 100) ~prev:None t0)
+
 let () =
   Alcotest.run "primal_jobs_lean"
     [ ("config", [ Alcotest.test_case "retired lean object" `Quick lean_config ]);
       ("dag", [ Alcotest.test_case "half-open once" `Quick half_open_once; Alcotest.test_case "half-open covered" `Quick half_open_covered ]);
       ("dvm_checker", [ Alcotest.test_case "relay hints" `Quick relay_hints; Alcotest.test_case "backoff" `Quick backoff ]);
+      ("dvm_provider", [ Alcotest.test_case "announce created_at" `Quick announce_created_at ]);
       ("pg_listener", [ Alcotest.test_case "seen prune" `Quick seen_prune ]) ]

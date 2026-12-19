@@ -42,7 +42,7 @@ type t = {
   (* dvm_provider (dvm_service_provider.jl) *)
   dvm_provider_keypair_salt : string option; (* raw bytes; PRIMAL_DVM_KEYPAIR_SALT: each feed's key is sha256(salt ‖ feed id) *)
   dvm_provider_relays : string list; (* RELAY_URLS: connected for job requests, and where answers and announcements go *)
-  dvm_provider_announce_created_at : int; (* created_at of the announcement events (bumped when a feed or the relay list changes) *)
+  dvm_provider_announce_created_at : int; (* the announcement events' earliest created_at (they are dated when sent, renewed weekly); unused unless in the future *)
   dvm_provider_dry_run : bool; (* log announcements and answers, publish and record nothing *)
   (* pg_listener (cache_storage_pg_listener.jl) *)
   pg_listener_rate_limit_s : int; (* RATE_LIMIT_PERIOD 3600 *)
