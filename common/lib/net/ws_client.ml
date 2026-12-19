@@ -21,10 +21,12 @@ type t = {
    fit and never shrinks by itself, so with tens of thousands of relay connections these buffers
    are the bulk of the process RSS. The capacity is read from the Buf_read record's first field
    (eio 1.3: [{ mutable buf : Cstruct.buffer; ... }]); the live totals are atomics for the
-   daemons' status pages. *)
+   daemons' status pages. The record is eio's private type: if a new eio moves the field, the
+   first field is no longer a custom block (a Bigarray is one) and the capacity reads as 0 instead
+   of crashing; common/test's "ws_client reader capacity" fails the build first. *)
 let reader_capacity (r : Eio.Buf_read.t) : int =
-  let buf : Cstruct.buffer = Obj.obj (Obj.field (Obj.repr r) 0) in
-  Bigarray.Array1.dim buf
+  let f = Obj.field (Obj.repr r) 0 in
+  if Obj.is_block f && Obj.tag f = Obj.custom_tag then Bigarray.Array1.dim (Obj.obj f : Cstruct.buffer) else 0
 
 let total_capacity = Atomic.make 0
 let live_clients = Atomic.make 0

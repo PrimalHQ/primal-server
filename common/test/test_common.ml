@@ -561,6 +561,20 @@ let test_ws_stalled_client () =
   (match Eio.Time.with_timeout clock 5.0 (fun () -> run (); Ok ()) with Ok () | Error `Timeout -> ());
   Alcotest.(check bool) "checks done within 5 s" true !checked
 
+(* Ws_client.reader_capacity reads eio's private Buf_read record (its first field, the buffer): a new
+   eio that changes the record fails here, not as a zero (or worse) in the fetcher's memory stats. *)
+let test_reader_capacity () =
+  Eio_main.run @@ fun _env ->
+  let long = String.make 300 'x' in
+  let r = Eio.Buf_read.of_flow ~initial_size:64 ~max_size:4096 (Eio.Flow.string_source (long ^ "\nend\n")) in
+  let f = Obj.field (Obj.repr r) 0 in
+  Alcotest.(check bool) "the first field is the buffer (a custom block)" true (Obj.is_block f && Obj.tag f = Obj.custom_tag);
+  Alcotest.(check int) "initial size" 64 (Ws_client.reader_capacity r);
+  Alcotest.(check string) "a line longer than the buffer" long (Eio.Buf_read.line r);
+  let c = Ws_client.reader_capacity r in
+  Alcotest.(check bool) (Printf.sprintf "grown to fit it (%d)" c) true (c >= 300 && c <= 4096);
+  Alcotest.(check string) "next line" "end" (Eio.Buf_read.line r)
+
 let () =
   Alcotest.run "primal_common"
     [ ("nip44", [ Alcotest.test_case "padding" `Quick nip44_padding; Alcotest.test_case "conversation key" `Quick nip44_conversation_key; Alcotest.test_case "roundtrip" `Quick nip44_roundtrip ]);
@@ -585,6 +599,7 @@ let () =
       ("langid", [ Alcotest.test_case "detect" `Quick test_langid ]);
       ("phases", [ Alcotest.test_case "slots" `Quick test_phases ]);
       ("procinfo", [ Alcotest.test_case "formatting" `Quick test_procinfo ]);
+      ("ws_client", [ Alcotest.test_case "reader capacity" `Quick test_reader_capacity ]);
       ( "http_server",
         [ Alcotest.test_case "ws burst" `Quick test_ws_burst; Alcotest.test_case "ws stalled client" `Quick test_ws_stalled_client ] );
     ]
