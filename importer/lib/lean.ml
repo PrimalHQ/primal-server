@@ -134,6 +134,9 @@ module Ttl = struct
         v
 
   let clear (t : ('k, 'v) t) : unit = Hashtbl.reset (Domain.DLS.get t.tbl)
+
+  (* this domain's entry only; other domains keep theirs until it expires *)
+  let remove (t : ('k, 'v) t) (k : 'k) : unit = Hashtbl.remove (Domain.DLS.get t.tbl) k
 end
 
 (* {1 Recently superseded ids}

@@ -56,10 +56,13 @@ let broadcast_reply ~sw ~net ~clock ?proxy ~timeout (est : CS.est) (e : Nostr.t)
 
 (* Import one event the way the Julia rex body does: human override, import, instant indexers,
    ext_import_event. Returns the status string for the reply. *)
-let import_one ~sw ~net ~clock ?proxy ~timeout ~reconnect_est ~poll_votes_enabled (est : CS.est)
+let import_one ~sw ~net ~clock ?proxy ~timeout ~reconnect_est ~poll_votes_enabled ~grants_human (est : CS.est)
     (e : Nostr.t) : string =
   try
-    CS.add_human_override est ~pubkey:e.pubkey ~is_human:true ~source:"import_events";
+    (* [grants_human] (config import_listener_grants_human, default off): the API's import_events
+       is a public verb, so granting human status to every author let anyone mark fresh accounts
+       human and get their mentions past the non-human notification gate. *)
+    if grants_human then CS.add_human_override est ~pubkey:e.pubkey ~is_human:true ~source:"import_events";
     let t0 = Unix.gettimeofday () in
     let r = CS.import_event est e in
     Dag_index.index_event ~poll_votes_enabled est e;
@@ -128,7 +131,7 @@ let max_line = 16 * 1024 * 1024
 
 (* Serve forever. [est] is this listener's own connection pair (never shared with workers). *)
 let run ~net ~clock ?proxy ~(host : string) ~(port : int) ~(est : CS.est) ~reconnect_est
-    ~(broadcast_timeout : float) ~(poll_votes_enabled : bool) () : unit =
+    ~(broadcast_timeout : float) ~(poll_votes_enabled : bool) ?(grants_human = false) () : unit =
   Switch.run @@ fun sw ->
   let lock = Eio.Mutex.create () in
   let sock =
@@ -138,7 +141,7 @@ let run ~net ~clock ?proxy ~(host : string) ~(port : int) ~(est : CS.est) ~recon
   let import e =
     Eio.Mutex.use_rw ~protect:true lock (fun () ->
         import_one ~sw ~net ~clock ?proxy ~timeout:broadcast_timeout ~reconnect_est
-          ~poll_votes_enabled est e)
+          ~poll_votes_enabled ~grants_human est e)
   in
   let handler flow _addr =
     let r = Eio.Buf_read.of_flow (flow :> _ Eio.Flow.source) ~max_size:max_line in

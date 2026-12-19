@@ -83,7 +83,7 @@ The SQL writes the version-hashed base tables (e.g. `event_stats_1_1b380f4869` b
 
 | Kind | Handling |
 |---|---|
-| 0 metadata | If newer: `meta_data`, `user_search` (human authors; `to_tsvector('simple', ..)` per name field), `pubkey_ln_address` from `lud16`. |
+| 0 metadata | If newer: `meta_data`, `user_search` (human authors; `to_tsvector('simple', ..)` per name field), `pubkey_ln_address` from `lud16`. With `nip05_guard`, an unverified claim of a name at its domain blocks the author (config keys). |
 | 3 contacts | If newer: `contact_lists` and the change in `pubkey_followers`. For a trusted author, also `pubkey_followers_cnt` and NEW_USER_FOLLOWED_YOU. Always: the author's relays (kind-10002 `r` tags, else the contact list's relay map) are upserted into `fetcher_relays`. |
 | 1, 20, 1068, 6969, 1111 | Spam content-hash check. Mentioned events get a YOUR_POST_WAS_MENTIONED_IN_POST hook and, if the note isn't hidden, `reposts` +1 and a repost score. Media queueing. Hashtags (kind 1, human authors): `event_hashtags`, `hashtags.score` +1, and a scheduled −1 after 4 h. For a reply: the parent is the last `reply`-marked `e`/`a` tag, else the first `root`, else the last unmarked one (each with at least 4 fields). A NIP-22 comment (1111) has no markers: its parent is the last lowercase `e` tag, else the current version of the last lowercase `a` tag's address, with any number of fields; the uppercase root tags are not parents. It writes `event_replies`, `event_pubkey_actions.replied`, `event_thread_parents`, the parent's `replies` (trusted author, not hidden) and a reply score. Then the reply notifications. |
 | 4 DM | Unless the sender is hidden: `pubkey_directmsgs`, and upserts of `pubkey_directmsgs_cnt` for `(receiver, NULL)` and `(receiver, sender)` (needs the unique index `(receiver, sender) NULLS NOT DISTINCT`). NEW_DIRECT_MESSAGE. |
@@ -322,6 +322,8 @@ values of `Config.from_env` (a dev-tool helper), which are not fallbacks.
 | `content_moderation_rules_enabled` | bool | Recompute `cmr_*` on list changes. |
 | `default_settings_file` | string, nullable | The app's `default-settings.json`. |
 | `import_listener_enabled`, `import_listener_host`, `import_listener_port` | bool, string, int | Host `0.0.0.0`, `127.0.0.1`/`localhost` or an IP. |
+| `import_listener_grants_human` | bool, optional | The listener marks every author it imports as human in `human_override` (Julia's behaviour). Absent = false: the API's `import_events` is public, so this let anyone make fresh accounts human. |
+| `nip05_guard` | object, optional | `{domain, protected_names, new_since}`; absent or `null` = off. A kind 0 claiming `name@domain` from a pubkey with no `verified_users` row is blocked as `impersonation` in the membership filterlist (and its `human_override` set to false) when `name` is in `protected_names` or none of the pubkey's events was imported before `new_since` (unix time). |
 | `relay_broadcast_timeout` | number | Seconds per relay (15). |
 | `poll_vote_import_enabled` | bool | Poll indexers in the listener. |
 | `push_notifications_enabled` | bool | Device push. |

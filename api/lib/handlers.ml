@@ -3817,8 +3817,10 @@ let import_events (ctx : ctx) (kw : Kw.t) : outcome =
   match ctx.cfg.import_events_line_server with
   | None -> Handled empty
   | Some (host, port) ->
-      let parsed = List.map (fun j -> try Nostr.of_json j with _ -> raise Julia_err) events in
-      with_membership ctx (fun m -> List.iter (fun e -> try Queries_mem.human_override_upsert m ~pubkey:e.Nostr.pubkey ~source:"import_events" with _ -> ()) parsed);
+      (* Each event must parse; human status is no longer granted here (anyone can call this verb
+         with events they signed, so it marked any pubkey human; the importer's listener decides,
+         import_listener_grants_human). *)
+      List.iter (fun j -> try ignore (Nostr.of_json j) with _ -> raise Julia_err) events;
       let imported, errors =
         try line_server_import ctx ~host ~port events
         with e ->

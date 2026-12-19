@@ -47,6 +47,9 @@ type t = {
   import_listener_enabled : bool; (* Import_listener: synchronous imports for the API's import_events *)
   import_listener_host : string;
   import_listener_port : int;
+  import_listener_grants_human : bool;
+      (* the listener marks every author it imports for the API's import_events as human
+         (Julia's behaviour); optional key, default false: the verb is public *)
   expire_scores_enabled : bool; (* Julia CacheStorage.periodic expire_scores; one importer per cache DB *)
   content_moderation_rules_enabled : bool; (* cmr_* recompute on mute/allow list changes *)
   default_settings_file : string option; (* content-moderation default-settings.json (cmr defaults) *)
@@ -150,6 +153,7 @@ let from_env () : t =
         reporting_whitelist = pubkey_list_env "IMPORTER_REPORTING_WHITELIST";
         download_media = bool_env "IMPORTER_DOWNLOAD_MEDIA" false;
         download_previews = bool_env "IMPORTER_DOWNLOAD_PREVIEWS" false;
+        nip05_guard = None;
         lean = Lean.default;
       };
     cache_db = Postgres.cache_conninfo ();
@@ -163,6 +167,7 @@ let from_env () : t =
     import_listener_enabled = bool_env "IMPORTER_IMPORT_LISTENER" false;
     import_listener_host = Option.value (getenv "IMPORTER_IMPORT_LISTENER_HOST") ~default:"0.0.0.0";
     import_listener_port = int_env "IMPORTER_IMPORT_LISTENER_PORT" 12018;
+    import_listener_grants_human = bool_env "IMPORTER_IMPORT_LISTENER_GRANTS_HUMAN" false;
     expire_scores_enabled = bool_env "IMPORTER_EXPIRE_SCORES" false;
     content_moderation_rules_enabled = bool_env "IMPORTER_CONTENT_MODERATION_RULES" true;
     default_settings_file = getenv "IMPORTER_DEFAULT_SETTINGS_FILE";
@@ -210,6 +215,25 @@ let lean_of_json (j : Yojson.Safe.t) : Lean.t =
   match j with
   | `Assoc l -> ( match Lean.of_config l with Ok x -> x | Error msg -> raise (Config_error msg))
   | _ -> Lean.default
+
+(* The optional "nip05_guard" object (absent or null = off): {"domain": "primal.net",
+   "protected_names": ["primal"], "new_since": <unix time>}. *)
+let nip05_guard_of_json (j : Yojson.Safe.t) : Cache_storage.nip05_guard option =
+  match j with
+  | `Assoc l -> (
+      match List.assoc_opt "nip05_guard" l with
+      | None | Some `Null -> None
+      | Some (`Assoc _ as g) ->
+          let domain = String.lowercase_ascii (rstr g "domain") in
+          if domain = "" || String.contains domain '@' then raise (Config_error "nip05_guard.domain: expected a domain name");
+          Some
+            {
+              Cache_storage.domain;
+              protected_names = List.map String.lowercase_ascii (rstrlist g "protected_names");
+              new_since = rint g "new_since";
+            }
+      | Some _ -> raise (Config_error "nip05_guard: expected an object or null"))
+  | _ -> None
 
 (* The optional "athos_push" object: {"mode": "old"|"athos", "url", "secret", "body_max_bytes"
    (optional, default 1500)}. *)
@@ -284,6 +308,7 @@ let of_json (j : Yojson.Safe.t) : t =
         reporting_whitelist = rpubkeys j "reporting_whitelist";
         download_media = rbool j "download_media";
         download_previews = rbool j "download_previews";
+        nip05_guard = nip05_guard_of_json j;
         lean = lean_of_json j;
       };
     cache_db = conninfo_of_json (field j "cache_db");
@@ -292,6 +317,7 @@ let of_json (j : Yojson.Safe.t) : t =
     import_listener_enabled = rbool j "import_listener_enabled";
     import_listener_host = rstr j "import_listener_host";
     import_listener_port = rint j "import_listener_port";
+    import_listener_grants_human = (match j with `Assoc l -> (match List.assoc_opt "import_listener_grants_human" l with None | Some `Null -> false | Some v -> U.to_bool v) | _ -> false);
     expire_scores_enabled = rbool j "expire_scores_enabled";
     content_moderation_rules_enabled = rbool j "content_moderation_rules_enabled";
     default_settings_file = rstr_opt j "default_settings_file";

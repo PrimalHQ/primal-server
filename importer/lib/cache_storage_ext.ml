@@ -905,13 +905,67 @@ let update_user_search ?(current : (string * string) option) (est : CS.est) (pub
     | [] -> false
   end
 
+(* {1 nip05 impersonation guard} (config nip05_guard; not in Julia)
+
+   Scam campaigns create accounts by the hundred thousand that claim a Primal name (e.g. "Primal
+   Notifications" with primal@primal.net) and wait before posting, so blocking after their first
+   note is too late. A profile claiming name@domain is blocked as impersonation in the membership
+   filterlist (which stops its imports and hides it) and marked not human when its pubkey has no
+   verified_users row at all (a former premium user keeps theirs), and either the name is
+   protected or the pubkey is new: none of its events was imported before [new_since]. *)
+
+(* the nip05 field of a kind-0 content, lowercased; None if absent or not JSON *)
+let nip05_of_content (content : string) : string option =
+  match Yojson.Safe.from_string content with
+  | `Assoc l -> ( match List.assoc_opt "nip05" l with Some (`String s) -> Some (String.lowercase_ascii (String.trim s)) | _ -> None)
+  | _ -> None
+  | exception _ -> None
+
+(* the local part when [nip05] is local@domain *)
+let nip05_local ~(domain : string) (nip05 : string) : string option =
+  let suffix = "@" ^ domain in
+  let n = String.length nip05 and k = String.length suffix in
+  if n > k && String.sub nip05 (n - k) k = suffix then Some (String.sub nip05 0 (n - k)) else None
+
+(* [`Block reason] or [`Allow]; the reads only (no write) *)
+let nip05_guard_verdict (est : CS.est) (g : CS.nip05_guard) (e : Nostr.t) =
+  match Option.bind (nip05_of_content e.content) (nip05_local ~domain:g.domain) with
+  | None -> `Allow
+  | Some local ->
+      let pubkey = e.pubkey and mdbh = est.CS.mem_dbh in
+      if [%pgsql mdbh "select 1 from verified_users where pubkey = $pubkey limit 1"] <> [] then `Allow
+      else if List.mem local g.protected_names then `Block (Printf.sprintf "claims protected %s@%s" local g.domain)
+      else
+        let dbh = est.CS.dbh and since = i64 g.new_since in
+        if [%pgsql dbh "select 1 from event where pubkey = $pubkey and imported_at < $since limit 1"] <> [] then `Allow
+        else `Block (Printf.sprintf "new account claims unverified %s@%s" local g.domain)
+
+let nip05_guard (est : CS.est) (e : Nostr.t) : unit =
+  match est.CS.cfg.CS.nip05_guard with
+  | None -> ()
+  | Some g -> (
+      match nip05_guard_verdict est g e with
+      | `Allow -> ()
+      | `Block reason ->
+          Filterlist.block ~mem_dbh:est.CS.mem_dbh ~target:e.pubkey ~target_type:Pubkey ~grp:Impersonation
+            ~comment:("nip05 guard: " ^ reason) ();
+          CS.add_human_override est ~pubkey:e.pubkey ~is_human:false ~source:"nip05_guard";
+          Lean.Ttl.remove import_blocked_cache e.pubkey;
+          Lean.Ttl.remove human_cache (e.pubkey, !humaness_threshold);
+          Printf.printf "%s [importer] nip05 guard: blocked %s (%s)\n%!" (Procinfo.timestamp ())
+            (Hex_util.encode e.pubkey) reason)
+
 (* Julia ext_metadata_changed: update_user_search (the metadata media import branch is gated on
-   DOWNLOAD_MEDIA, off). *)
+   DOWNLOAD_MEDIA, off), then the nip05 guard. *)
 let ext_metadata_changed (est : CS.est) (e : Nostr.t) : unit =
-  try ignore (update_user_search ~current:(e.id, e.content) est e.pubkey) with
+  (try ignore (update_user_search ~current:(e.id, e.content) est e.pubkey) with
   | Eio.Cancel.Cancelled _ as ex -> raise ex
   | exn when CS.in_event_tx () -> raise exn
-  | exn -> Printf.eprintf "update_user_search: %s\n%!" (Printexc.to_string exn)
+  | exn -> Printf.eprintf "update_user_search: %s\n%!" (Printexc.to_string exn));
+  try nip05_guard est e with
+  | Eio.Cancel.Cancelled _ as ex -> raise ex
+  | exn when CS.in_event_tx () -> raise exn
+  | exn -> Printf.eprintf "nip05_guard: %s\n%!" (Printexc.to_string exn)
 
 let ext_text_note (est : CS.est) (e : Nostr.t) : unit =
   check_spam_content_hash est e;

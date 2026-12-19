@@ -10,6 +10,13 @@
 module PGOCaml = Postgres.PGOCaml
 module Notif = Notifications
 
+(* The import rule against nip05 impersonation (Cache_storage_ext.nip05_guard): a profile whose
+   nip05 is name@[domain] while its pubkey has no verified_users row is blocked as impersonation in
+   the membership filterlist when the name is one of [protected_names], or when none of the
+   pubkey's events was imported before [new_since] (a new account; an older one may be a former
+   premium user). *)
+type nip05_guard = { domain : string; protected_names : string list; new_since : int }
+
 type config = {
   verification_enabled : bool;
   verify_zappers : bool;
@@ -22,6 +29,7 @@ type config = {
   download_media : bool; (* Julia DOWNLOAD_MEDIA: queue import_media_pn / import_media_fast_pn nodes (media host) *)
   download_previews : bool; (* Julia DOWNLOAD_PREVIEWS: queue import_preview_pn nodes for non-media URLs (media host) *)
   lean : Lean.t; (* the import rules (Lean: kind allowlist, kept versions, hook expiry, contact-list versions) *)
+  nip05_guard : nip05_guard option; (* None = off *)
 }
 
 let default_config =
@@ -35,6 +43,7 @@ let default_config =
     download_media = false;
     download_previews = false;
     lean = Lean.default;
+    nip05_guard = None;
   }
 
 (* [dbh] is the cache DB (Julia :p0); [mem_dbh] is the membership DB (Julia :membership),

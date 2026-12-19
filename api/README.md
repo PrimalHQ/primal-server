@@ -120,7 +120,8 @@ Behaviour worth knowing:
   versions and by `a_tags`, which holds a comment's uppercase `A` root too). Comments on comments are
   left to `thread_view` of their parent.
 - `import_events` sends events to the importer's import listener (`import_events_line_server`); with
-  that key `null` it answers with EOSE only.
+  that key `null` it answers with EOSE only. It grants no human status itself (the listener's
+  `import_listener_grants_human` decides).
 - **Replication.** `set_notifications_seen`, `reset_directmsg_count` and `reset_directmsg_counts`
   are re-sent with `"replicated": true` to every WebSocket in `replicate_to` (fire and forget, 2 s per
   target, a queue of 1000 that drops when full). Requests already marked `replicated` are not passed

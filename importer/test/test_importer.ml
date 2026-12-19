@@ -226,6 +226,33 @@ let test_athos_config () =
   Alcotest.(check bool) "bad mode refused" true
     (match parse {|{"mode":"both","url":"https://x","secret":"s"}|} with exception Primal_importer.Config.Config_error _ -> true | _ -> false)
 
+(* the nip05 guard's config and its pure parts (the verdict reads the DBs) *)
+let test_nip05_guard () =
+  let module X = Primal_importer.Cache_storage_ext in
+  let module CS = Primal_importer.Cache_storage in
+  let c = Cfg.of_json (Yojson.Safe.from_string base_config) in
+  Alcotest.(check bool) "absent = off" true (c.Cfg.cs.CS.nip05_guard = None);
+  Alcotest.(check bool) "absent: the listener grants no human status" false c.Cfg.import_listener_grants_human;
+  Alcotest.(check bool) "null = off" true ((Cfg.of_json (with_key "nip05_guard" "null")).Cfg.cs.CS.nip05_guard = None);
+  let g = (Cfg.of_json (with_key "nip05_guard" {|{"domain": "Primal.net", "protected_names": ["Primal"], "new_since": 1796083200}|})).Cfg.cs.CS.nip05_guard in
+  Alcotest.(check bool) "parsed, lowercased" true
+    (g = Some { CS.domain = "primal.net"; protected_names = [ "primal" ]; new_since = 1796083200 });
+  Alcotest.(check bool) "an address is no domain" true
+    (match Cfg.of_json (with_key "nip05_guard" {|{"domain": "a@primal.net", "protected_names": [], "new_since": 0}|}) with
+    | _ -> false
+    | exception Cfg.Config_error _ -> true);
+  Alcotest.(check bool) "grants_human true" true (Cfg.of_json (with_key "import_listener_grants_human" "true")).Cfg.import_listener_grants_human;
+  Alcotest.(check (option string)) "nip05 lowercased" (Some "primal@primal.net") (X.nip05_of_content {|{"name":"x","nip05":" Primal@Primal.NET "}|});
+  Alcotest.(check (option string)) "no nip05" None (X.nip05_of_content {|{"name":"x"}|});
+  Alcotest.(check (option string)) "not json" None (X.nip05_of_content "nope");
+  let local = X.nip05_local ~domain:"primal.net" in
+  Alcotest.(check (option string)) "local part" (Some "primal") (local "primal@primal.net");
+  Alcotest.(check (option string)) "underscore" (Some "_") (local "_@primal.net");
+  Alcotest.(check (option string)) "other domain" None (local "primal@primal.network");
+  Alcotest.(check (option string)) "subdomain" None (local "primal@x.primal.net.evil");
+  Alcotest.(check (option string)) "bare domain" None (local "@primal.net");
+  Alcotest.(check (option string)) "lookalike domain" None (local "primal@pr\xd1\x96mal.net")
+
 let () =
   Alcotest.run "importer"
     [
@@ -241,6 +268,7 @@ let () =
           Alcotest.test_case "ttl cache" `Quick test_ttl;
           Alcotest.test_case "superseded" `Quick test_superseded;
           Alcotest.test_case "syncer helpers" `Quick test_syncer_helpers;
+          Alcotest.test_case "nip05 guard" `Quick test_nip05_guard;
         ] );
       ("lnurl", [ Alcotest.test_case "public only" `Quick test_lnurl_public_only ]);
       ("athos", [ Alcotest.test_case "size rule and body cut" `Quick test_athos_size; Alcotest.test_case "config" `Quick test_athos_config ]);
