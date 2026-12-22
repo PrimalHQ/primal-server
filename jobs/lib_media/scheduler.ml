@@ -1,8 +1,10 @@
 (* Ported from processing_graph_execution_scheduler.rs + .jl: every [scheduler_period_s], for
    every func this executor handles, claim pending nodes (oldest first) up to the func's
-   concurrency; stuck nodes (started, unfinished, under 2 days old) reset at start, each at most
+   concurrency (uploads: one uploader gets half of it while others wait); stuck nodes (started,
+   unfinished, under 2 days old, uploads under 14) reset at start, each at most
    [max_stuck_resets] times (Procgraph.reset_stuck); stats every 60 s;
-   `refresh materialized view concurrently pn_time_for_pubkeys` every [refresh_matview_period_s].
+   `refresh materialized view concurrently pn_time_for_pubkeys` every [refresh_matview_period_s], and
+   media_uploads_csam every [csam_matview_refresh_s] when set (Nodes_upload.csam_list).
 
    Execution happens on [cfg.worker_domains] worker domains (the Rust executor ran on a
    multi-threaded runtime; on one domain the synchronous file writes and sha256 of large
@@ -67,13 +69,24 @@ let run (ctx : ctx) ~(stop : unit Promise.t) : unit =
         `Stop_daemon)
   done;
   let last_stats = ref (Unix.gettimeofday ()) and last_refresh = ref 0.0 in
+  (* its own daemon fiber, one refresh at a time: the claim loop must not wait for it *)
+  Option.iter
+    (fun period ->
+      Fiber.fork_daemon ~sw (fun () ->
+          while true do
+            (try Nodes_upload.refresh_csam_matview ctx with Eio.Cancel.Cancelled e -> raise (Eio.Cancel.Cancelled e) | exn -> log "refresh media_uploads_csam: %s" (Printexc.to_string exn));
+            Eio.Time.sleep ctx.clock period
+          done;
+          `Stop_daemon))
+    cfg.csam_matview_refresh_s;
   let rec loop () =
     if not (Promise.is_resolved stop) then begin
       List.iter
         (fun func ->
           let rec fill () =
             if get running func < cap func then
-              match (try claim_pending ctx func with exn -> log "claim %s: %s" func (Printexc.to_string exn); None) with
+              let claim () = if func = "import_upload_3" then claim_upload_fair ctx func ~max_running:(max 1 (cap func / 2)) else claim_pending ctx func in
+              match (try claim () with exn -> log "claim %s: %s" func (Printexc.to_string exn); None) with
               | Some (n, created) ->
                   incr_t running func 1;
                   Eio.Stream.add jobs { n; func; created };

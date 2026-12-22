@@ -95,6 +95,23 @@ let media_cfg (extra : (string * Yojson.Safe.t) list) : Media_config.t =
       @ List.map s [ "binary_data_cache_dir"; "media_url_root"; "tmp_dir"; "ai_host"; "blossom_host"; "upload_url_root" ]
       @ List.map n [ "download_timeout_s"; "hls_processing_timeout_s"; "ai_timeout_s"; "scheduler_period_s"; "max_concurrent_per_name"; "julia_duty_concurrency"; "refresh_matview_period_s" ]))
 
+(* which list of blocked blobs the embedding check reads: the materialized view only when it is
+   configured and its last refresh is recent *)
+let csam_list_choice () =
+  let live = "media_uploads_media_block_csam" and mv = "media_uploads_csam" in
+  let is name expected ~refresh_s ~age = Alcotest.(check string) name expected (Nodes_upload.csam_list ~refresh_s ~refreshed_at:(10_000.0 -. age) ~now:10_000.0) in
+  is "not configured" live ~refresh_s:None ~age:0.0;
+  is "fresh" mv ~refresh_s:(Some 60.0) ~age:59.0;
+  is "a few refreshes missed" mv ~refresh_s:(Some 60.0) ~age:600.0;
+  is "stale" live ~refresh_s:(Some 60.0) ~age:601.0;
+  is "long period" mv ~refresh_s:(Some 900.0) ~age:2700.0;
+  is "never refreshed" live ~refresh_s:(Some 60.0) ~age:10_000.0;
+  let cfg v = (media_cfg v).csam_matview_refresh_s in
+  Alcotest.(check (option (float 0.0))) "default" None (cfg []);
+  Alcotest.(check (option (float 0.0))) "null" None (cfg [ ("csam_matview_refresh_s", `Null) ]);
+  Alcotest.(check (option (float 0.0))) "set" (Some 60.0) (cfg [ ("csam_matview_refresh_s", `Int 60) ]);
+  Alcotest.(check bool) "bad value refused" true (match cfg [ ("csam_matview_refresh_s", `Int 0) ] with _ -> false | exception _ -> true)
+
 (* the embedding check of an upload: what it is given, by type and size *)
 let upload_embedding_input () =
   let mib = 1024 * 1024 in
@@ -143,4 +160,4 @@ let download_refuses_private () =
   Alcotest.(check int) "never connected" 0 !accepted
 
 let () = Alcotest.run "primal_jobs_media" [ ("download", [ Alcotest.test_case "direct hosts" `Quick direct_hosts; Alcotest.test_case "refuses private" `Quick download_refuses_private ]); ("proc", [ Alcotest.test_case "run" `Quick proc_run ]); ("blossom", [ Alcotest.test_case "paths" `Quick blossom_paths ]); ("pgj", [ Alcotest.test_case "julia_float" `Quick julia_float; Alcotest.test_case "typed json" `Quick typed_json ]); ("store", [ Alcotest.test_case "key hash" `Quick key_hash ]);
-    ("upload", [ Alcotest.test_case "embedding input" `Quick upload_embedding_input ]); ("scheduler", [ Alcotest.test_case "max_stuck_resets" `Quick stuck_resets_config ]) ]
+    ("upload", [ Alcotest.test_case "embedding input" `Quick upload_embedding_input; Alcotest.test_case "csam list" `Quick csam_list_choice ]); ("scheduler", [ Alcotest.test_case "max_stuck_resets" `Quick stuck_resets_config ]) ]

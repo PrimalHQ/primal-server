@@ -93,6 +93,9 @@ let execute_node (ctx : ctx) (n : node) : (Pgj.t, string) result =
   let started = ts_now () in
   (try ignore (q ctx "update processing_nodes set updated_at = now(), started_at = $2::timestamp, finished_at = null, result = null, exception = false where id = decode($1,'hex')" [ hexp n.id; Some started ]) with _ -> ());
   let finish (res : (Pgj.t, string) result) =
+    (* stopping: handlers that catch every exception come here cancelled. The node stays started and
+       unfinished, with its payload, for the next start's reset_stuck *)
+    Eio.Fiber.check ();
     let result, exc = match res with Ok v -> (v, false) | Error m -> (error_json m, true) in
     (try ignore (q ctx "update processing_nodes set updated_at = now(), result = $2::jsonb, exception = $3::boolean, finished_at = $4::timestamp where id = decode($1,'hex')" [ hexp n.id; js result; Some (if exc then "t" else "f"); Some (ts_now ()) ])
      with exn -> log "finish %s: %s" (id_hex n) (Printexc.to_string exn));
@@ -123,17 +126,44 @@ let pnd (ctx : ctx) ~mod_ ~func ~args ~kwargs : node =
   (match current_parent () with Some p -> (try subnode ctx ~parent:p.id ~child:n.id with _ -> ()) | None -> ());
   n
 
+(* How far back (created_at) unfinished nodes of [func] are looked for: an upload can wait for days
+   behind a backlog, and nothing schedules it again; the others' queues are large and short. *)
+let unfinished_window (func : string) : string = if func = "import_upload_3" then "14 days" else "2 days"
+
 (* the scheduler's claim: oldest pending node of [func], marked started atomically *)
-let claim_pending (ctx : ctx) (func : string) : (node * string) option =
+let claim_where (ctx : ctx) (func : string) ~(from : string) (params : string option list) : (node * string) option =
   match
     q ctx
-      "update processing_nodes set started_at = now(), updated_at = now() \
-       where id = (select id from processing_nodes where func = $1 and started_at is null and finished_at is null order by created_at limit 1 for update skip locked) \
-       returning encode(id,'hex'), coalesce(mod,''), args::text, kwargs::text, created_at::text"
-      [ Some func ]
+      (Printf.sprintf
+         "update processing_nodes set started_at = now(), updated_at = now() \
+          where id = (%s) and started_at is null and finished_at is null \
+          returning encode(id,'hex'), coalesce(mod,''), args::text, kwargs::text, created_at::text"
+         from)
+      (Some func :: params)
   with
   | [ Some id; Some mod_; args; kwargs; created ] :: _ -> Some ({ id = Hex_util.decode_exn id; mod_; func; args = parse_json args; kwargs = parse_json kwargs }, Option.value created ~default:"")
   | _ -> None
+
+let claim_pending (ctx : ctx) (func : string) : (node * string) option =
+  claim_where ctx func ~from:"select id from processing_nodes where func = $1 and started_at is null and finished_at is null order by created_at limit 1 for update skip locked" []
+
+(* The claim of an upload: the oldest one of an uploader with fewer than [max_running] running, so
+   that one key's thousands of uploads don't hold everybody else's back; when only such uploaders
+   wait (among the oldest 50,000), the oldest of all. *)
+let claim_upload_fair (ctx : ctx) (func : string) ~(max_running : int) : (node * string) option =
+  let uploader = "args->'_v'->1->>'_v'" in
+  match
+    claim_where ctx func
+      ~from:
+        (Printf.sprintf
+           "with busy as materialized (select %s as pk from processing_nodes where func = $1 and started_at is not null and finished_at is null and created_at > now() - interval '%s' group by 1 having count(*) >= $2::int), \
+            oldest as (select id, created_at, %s as pk from processing_nodes where func = $1 and started_at is null and finished_at is null order by created_at limit 50000) \
+            select id from oldest where not exists (select 1 from busy where busy.pk = oldest.pk) order by created_at limit 1"
+           uploader (unfinished_window func) uploader)
+      [ Some (string_of_int max_running) ]
+  with
+  | Some _ as r -> r
+  | None -> claim_pending ctx func
 
 let load_node (ctx : ctx) (id_hex : string) : node option =
   match q ctx "select coalesce(mod,''), func, args::text, kwargs::text from processing_nodes where id = decode($1,'hex')" [ Some id_hex ] with
@@ -141,7 +171,7 @@ let load_node (ctx : ctx) (id_hex : string) : node option =
   | _ -> None
 
 let pending_count (ctx : ctx) (func : string) : int =
-  match q ctx "select count(*) from processing_nodes where func = $1 and started_at is null and finished_at is null and created_at > now() - interval '48 hours'" [ Some func ] with [ Some c ] :: _ -> int_of_string c | _ -> 0
+  match q ctx "select count(*) from processing_nodes where func = $1 and started_at is null and finished_at is null and created_at > now() - $2::interval" [ Some func; Some (unfinished_window func) ] with [ Some c ] :: _ -> int_of_string c | _ -> 0
 
 (* The scheduler's start: a node that is started and unfinished was running when the process
    stopped or died, and becomes pending again, but at most [cfg.max_stuck_resets] times: a node
@@ -149,9 +179,24 @@ let pending_count (ctx : ctx) (func : string) : int =
    otherwise be run again at every start for two days. The count is the node's extra.stuck_resets;
    a node that has used it up is finished as failed instead, and the binary cache files of its
    arguments are deleted as after a run. Returns the number of nodes reset and the ids of the
-   ones given up. *)
+   ones given up. Without the pool's 30 s statement timeout: right after a start, on an index with
+   many dead entries, it can take longer, and a cancelled statement here ended the process. *)
 let reset_stuck (ctx : ctx) (func : string) : int * string list =
-  let stuck = "created_at >= now() - interval '2d' and func = $1 and started_at is not null and finished_at is null" in
+  let q ctx sql params =
+    Postgres.use ctx.cache (fun dbh ->
+        Postgres.exec dbh "begin";
+        match
+          Postgres.exec dbh "set local statement_timeout = '600s'";
+          let r = Postgres.query dbh sql params in
+          Postgres.exec dbh "commit";
+          r
+        with
+        | r -> r
+        | exception e ->
+            (try Postgres.exec dbh "rollback" with _ -> ());
+            raise e)
+  in
+  let stuck = Printf.sprintf "created_at >= now() - interval '%s' and func = $1 and started_at is not null and finished_at is null" (unfinished_window func) in
   let resets = "(case when jsonb_typeof(extra) = 'object' and extra ->> 'stuck_resets' ~ '^[0-9]{1,6}$' then (extra ->> 'stuck_resets')::int else 0 end)" in
   let given_up =
     q ctx

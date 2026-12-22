@@ -207,16 +207,18 @@ that is the media DB, where the media tables live.
 **Scheduler.** Every `scheduler_period_s`, for each func in `execute_funcs` that has a handler, it
 claims pending nodes (not started, not finished), oldest first, with
 `for update skip locked`, up to that func's limit of running nodes: `julia_duty_concurrency` for
-`import_upload_3`, `block_media` and `purge_media_`, `max_concurrent_per_name` for the rest. Funcs
+`import_upload_3`, `block_media` and `purge_media_`, `max_concurrent_per_name` for the rest. Uploads
+(`import_upload_3`) take turns: an uploader with half of the limit running gets no more while
+another uploader's wait. Funcs
 without a handler are logged and never claimed. Claimed nodes run on `worker_domains` worker
 domains, each with its own DB pools (`worker_pool_size` cache-DB connections, 3 membership). At
-start, the claimed funcs' nodes that are started but unfinished and under 2 days old are reset to
-pending (nodes interrupted by a stop are resumed this way), each at most `max_stuck_resets` times
+start, the claimed funcs' nodes that are started but unfinished and under 2 days old (uploads: 14)
+are reset to pending (nodes interrupted by a stop are resumed this way), each at most `max_stuck_resets` times
 (counted in the node's `extra.stuck_resets`): a node found that way once more is finished as failed
 (`started N times without finishing; not run again`), its binary cache files are deleted and its
 id is logged, so a node whose run ends the process is not run again at every start. Every 60 s it
 logs, per func, pending
-(last 48 h), running, completed and failed; every `refresh_matview_period_s` it refreshes the
+(last 2 days, uploads 14), running, completed and failed; every `refresh_matview_period_s` it refreshes the
 materialized view `pn_time_for_pubkeys` concurrently, in a transaction without the pool's 30 s
 statement timeout (a day of `processing_nodes` can take longer).
 
@@ -293,7 +295,11 @@ by 1.5x up to 30 s.
    extension's analysis) for images and videos;
 5. CSAM similarity: the sha256 (with its before/after pair from `media_metadata_stripping`) against
    `media_uploads_media_block_csam`, then the image/video embedding (`ai_host` ports 5013/5014)
-   against blocked blobs' `media_embedding` (cosine distance ≤ 0.02). A match purges the blob with
+   against blocked blobs' `media_embedding` (cosine distance ≤ 0.02). With `csam_matview_refresh_s`
+   the blocked blobs of that second check come from the materialized view `media_uploads_csam` (the
+   first one's rows, one per sha256; for a `media_uploads_media_block_csam` that is slow to read in
+   full, such as a foreign table), as long as its last refresh is recent (10 min, or 3 periods if
+   longer), else from the live list. A match purges the blob with
    every upload of it, and calls the CDN purge hook. The feature servers take their input inside
    the request, so nothing of 10 MiB (images) or 100 MiB (videos) or more is sent to them: of a
    larger video the first 20 s are embedded when they are under the limit, a larger image is not
@@ -463,6 +469,7 @@ Every key is required unless marked optional.
 | `max_concurrent_per_name` | int | running-node limit per func |
 | `julia_duty_concurrency` | int | running-node limit of `import_upload_3`, `block_media`, `purge_media_` (the funcs the Julia nodes used to run; the key keeps its name) |
 | `refresh_matview_period_s` | number | `pn_time_for_pubkeys` refresh period (usually 600) |
+| `csam_matview_refresh_s` | number or null, optional | the embedding check of an upload reads the materialized view `media_uploads_csam`, refreshed this often (e.g. 60), instead of `media_uploads_media_block_csam` (default null). The view must exist: columns `sha256`, `id`, `reason`, with a unique index on `sha256` (needed to refresh it concurrently) |
 | `max_stuck_resets` | int, optional | times a node found started and unfinished at start is made pending again before it is finished as failed (default 3; 0 = never run again) |
 | `cloudflare_cache` | object or null | `{zone_id, api_key}` for cache purges |
 | `blossom_hosts` | string list | host names whose URLs `purge_media_` treats as Blossom blobs |

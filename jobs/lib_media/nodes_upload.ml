@@ -38,13 +38,44 @@ let check_similarity_by_sha256 (ctx : ctx) ~pubkey_hex ~(shas : string list) ~su
       true
   | _ -> false
 
+(* The embedding check's list of blocked blobs. media_uploads_media_block_csam can be a view of the
+   membership DB read through postgres_fdw: every check then fetches all of it (200k rows: ~12 s).
+   With [csam_matview_refresh_s] the check reads the local materialized view media_uploads_csam
+   (sha256, id, reason; one row per sha256) instead, which the scheduler refreshes, but only while
+   its last refresh is recent: when refreshes fail, the check goes back to the live list. *)
+let csam_matview_refreshed_at = Atomic.make 0.0
+
+let csam_matview_max_age_s (period : float) = Float.max 600.0 (3.0 *. period)
+
+let csam_list ~(refresh_s : float option) ~(refreshed_at : float) ~(now : float) : string =
+  match refresh_s with
+  | Some p when now -. refreshed_at <= csam_matview_max_age_s p -> "media_uploads_csam"
+  | _ -> "media_uploads_media_block_csam"
+
+let refresh_csam_matview (ctx : ctx) : unit =
+  let t0 = Unix.gettimeofday () in
+  Postgres.use ctx.cache (fun dbh ->
+      Postgres.exec dbh "begin";
+      match
+        Postgres.exec dbh "set local statement_timeout = '120s'";
+        Postgres.exec dbh "refresh materialized view concurrently media_uploads_csam";
+        Postgres.exec dbh "commit"
+      with
+      | () -> ()
+      | exception e ->
+          (try Postgres.exec dbh "rollback" with _ -> ());
+          raise e);
+  (* the start of the refresh: what was blocked after it may be missing *)
+  Atomic.set csam_matview_refreshed_at t0
+
 (* App.upload_check_similarity_by_embedding *)
 let check_similarity_by_embedding (ctx : ctx) ~pubkey_hex ~(mimetype : string) ~(data : string) ~surl : bool =
   let model, emb = if starts "image/" mimetype then ("google/vit-base-patch16-384", T.image_features ctx data) else if starts "video/" mimetype then ("google/vivit-b-16x2-kinetics400", T.video_features ctx data) else ("", None) in
   match emb with
   | None -> false
   | Some emb -> (
-      match q ctx "select encode(mumb.sha256,'hex'), mumb.id::text, mumb.reason, me.emb <=> $2::vector from media_embedding me, media_uploads_media_block_csam mumb where me.model = $1 and me.emb <=> $2::vector <= 0.02 and mumb.sha256 = me.sha256 order by me.emb <=> $2::vector limit 1" [ Some model; Some (Yojson.Safe.to_string emb) ] with
+      let list = csam_list ~refresh_s:ctx.cfg.csam_matview_refresh_s ~refreshed_at:(Atomic.get csam_matview_refreshed_at) ~now:(Unix.gettimeofday ()) in
+      match q ctx (Printf.sprintf "select encode(mumb.sha256,'hex'), mumb.id::text, mumb.reason, me.emb <=> $2::vector from media_embedding me, %s mumb where me.model = $1 and me.emb <=> $2::vector <= 0.02 and mumb.sha256 = me.sha256 order by me.emb <=> $2::vector limit 1" list) [ Some model; Some (Yojson.Safe.to_string emb) ] with
       | [ Some msha; Some mid; reason; dist ] :: _ ->
           csam_purge ctx ~pubkey_hex ~surl ~reason:(Printf.sprintf "%s; blocked by matching embedding" (Option.value reason ~default:"")) ~extra:[ ("matching_sha256", `String msha); ("matching_media_block_id", `String mid); ("cosinedist", `Float (Option.value (Option.bind dist float_of_string_opt) ~default:0.0)) ];
           true
