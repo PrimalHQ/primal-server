@@ -88,6 +88,26 @@ let make_node ~mod_ ~func ~args ~kwargs : node = { id = Hex_util.decode_exn (Pgj
 (* {1 execution} *)
 let error_json (msg : string) : Pgj.t = `Assoc [ ("error", `String msg) ]
 
+(* The binary cache files a value refers to (what Pgj.cleanup_binary_cache deletes of it). *)
+let rec cached_payloads (v : Pgj.t) : string list =
+  match v with
+  | `Assoc f -> (
+      match List.assoc_opt "_ty" f with
+      | Some (`String "Vector{UInt8}") -> ( match List.assoc_opt "_cache_sha256" f with Some (`String hh) -> [ hh ] | _ -> [])
+      | Some (`String "Tuple") -> ( match List.assoc_opt "_v" f with Some (`List l) -> List.concat_map cached_payloads l | _ -> [])
+      | Some _ -> []
+      | None -> List.concat_map (fun (_, x) -> cached_payloads x) f)
+  | `List l -> List.concat_map cached_payloads l
+  | _ -> []
+
+(* The files a finished node deletes: its arguments', but not those its parent, still running, was
+   given too. The files are named by content, so an upload and its analysis subnodes share one: with
+   it gone, the upload could not run again after a stop. The parent deletes it when it finishes. *)
+let payloads_to_delete ~(parent : node option) (n : node) : string list =
+  let of_node (m : node) = cached_payloads m.args @ cached_payloads m.kwargs in
+  let keep = match parent with Some p -> of_node p | None -> [] in
+  List.filter (fun h -> not (List.mem h keep)) (List.sort_uniq compare (of_node n))
+
 (* run a node whose row exists (started_at already set by the caller or set here) *)
 let execute_node (ctx : ctx) (n : node) : (Pgj.t, string) result =
   let started = ts_now () in
@@ -99,8 +119,9 @@ let execute_node (ctx : ctx) (n : node) : (Pgj.t, string) result =
     let result, exc = match res with Ok v -> (v, false) | Error m -> (error_json m, true) in
     (try ignore (q ctx "update processing_nodes set updated_at = now(), result = $2::jsonb, exception = $3::boolean, finished_at = $4::timestamp where id = decode($1,'hex')" [ hexp n.id; js result; Some (if exc then "t" else "f"); Some (ts_now ()) ])
      with exn -> log "finish %s: %s" (id_hex n) (Printexc.to_string exn));
-    Pgj.cleanup_binary_cache ~dir:ctx.cfg.binary_data_cache_dir n.args;
-    Pgj.cleanup_binary_cache ~dir:ctx.cfg.binary_data_cache_dir n.kwargs;
+    List.iter
+      (fun hh -> Pgj.cleanup_binary_cache ~dir:ctx.cfg.binary_data_cache_dir (`Assoc [ ("_ty", `String "Vector{UInt8}"); ("_cache_sha256", `String hh) ]))
+      (payloads_to_delete ~parent:(current_parent ()) n);
     res
   in
   match find_handler ~mod_:n.mod_ ~func:n.func with

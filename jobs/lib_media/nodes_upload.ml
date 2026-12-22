@@ -25,17 +25,24 @@ let import_video (ctx : ctx) ~(video_url : string) ~(data : string) ~(video_sha2
 
 let bytea_array (shas : string list) = "{" ^ String.concat "," (List.map (fun s -> "\"\\\\x" ^ Hex_util.encode s ^ "\"") shas) ^ "}"
 
-let csam_purge (ctx : ctx) ~pubkey_hex ~surl ~(reason : string) ~(extra : (string * Pgj.t) list) =
+(* Blocks the upload, unless it is exempt (Nodes_moderation.csam_exempt); whether it did. *)
+let csam_purge (ctx : ctx) ~pubkey_hex ~surl ~(reason : string) ~(extra : (string * Pgj.t) list) : bool =
+  if Nodes_moderation.csam_exempt ctx ~pubkey_hex:(Some pubkey_hex) ~surl then begin
+    log "upload %s: exempt (csam_exempt_pubkeys), not blocked: %s" surl reason;
+    false
+  end
+  else begin
   log "upload %s: %s" surl reason;
   (try Nodes_moderation.purge_media ctx ~pubkey_hex:(Some pubkey_hex) ~surl ~reason:(Some reason) ~extra ~block_all_uploads:true ~clear_cache:false () with exn -> log "purge_media_ %s: %s" surl (Printexc.to_string exn));
-  (match !Hooks.bunny_purge with Some f -> (try f ctx with exn -> log "bunny_purge: %s" (Printexc.to_string exn)) | None -> ())
+  (match !Hooks.bunny_purge with Some f -> (try f ctx with exn -> log "bunny_purge: %s" (Printexc.to_string exn)) | None -> ());
+  true
+  end
 
 (* App.upload_check_similarity_by_sha256 *)
 let check_similarity_by_sha256 (ctx : ctx) ~pubkey_hex ~(shas : string list) ~surl : bool =
   match q ctx "select encode(mumb.sha256,'hex'), mumb.id::text, mumb.reason from media_uploads_media_block_csam mumb where mumb.sha256 = any ($1::bytea[]) limit 1" [ Some (bytea_array shas) ] with
   | [ Some msha; Some mid; reason ] :: _ ->
-      csam_purge ctx ~pubkey_hex ~surl ~reason:(Printf.sprintf "%s; blocked by matching sha256" (Option.value reason ~default:"")) ~extra:[ ("matching_sha256", `String msha); ("matching_media_block_id", `String mid) ];
-      true
+      csam_purge ctx ~pubkey_hex ~surl ~reason:(Printf.sprintf "%s; blocked by matching sha256" (Option.value reason ~default:"")) ~extra:[ ("matching_sha256", `String msha); ("matching_media_block_id", `String mid) ]
   | _ -> false
 
 (* The embedding check's list of blocked blobs. media_uploads_media_block_csam can be a view of the
@@ -77,8 +84,7 @@ let check_similarity_by_embedding (ctx : ctx) ~pubkey_hex ~(mimetype : string) ~
       let list = csam_list ~refresh_s:ctx.cfg.csam_matview_refresh_s ~refreshed_at:(Atomic.get csam_matview_refreshed_at) ~now:(Unix.gettimeofday ()) in
       match q ctx (Printf.sprintf "select encode(mumb.sha256,'hex'), mumb.id::text, mumb.reason, me.emb <=> $2::vector from media_embedding me, %s mumb where me.model = $1 and me.emb <=> $2::vector <= 0.02 and mumb.sha256 = me.sha256 order by me.emb <=> $2::vector limit 1" list) [ Some model; Some (Yojson.Safe.to_string emb) ] with
       | [ Some msha; Some mid; reason; dist ] :: _ ->
-          csam_purge ctx ~pubkey_hex ~surl ~reason:(Printf.sprintf "%s; blocked by matching embedding" (Option.value reason ~default:"")) ~extra:[ ("matching_sha256", `String msha); ("matching_media_block_id", `String mid); ("cosinedist", `Float (Option.value (Option.bind dist float_of_string_opt) ~default:0.0)) ];
-          true
+          csam_purge ctx ~pubkey_hex ~surl ~reason:(Printf.sprintf "%s; blocked by matching embedding" (Option.value reason ~default:"")) ~extra:[ ("matching_sha256", `String msha); ("matching_media_block_id", `String mid); ("cosinedist", `Float (Option.value (Option.bind dist float_of_string_opt) ~default:0.0)) ]
       | _ -> false)
 
 (* What the embedding check of an upload is given: the payload itself below the feature servers'

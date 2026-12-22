@@ -469,6 +469,7 @@ Every key is required unless marked optional.
 | `max_concurrent_per_name` | int | running-node limit per func |
 | `julia_duty_concurrency` | int | running-node limit of `import_upload_3`, `block_media`, `purge_media_` (the funcs the Julia nodes used to run; the key keeps its name) |
 | `refresh_matview_period_s` | number | `pn_time_for_pubkeys` refresh period (usually 600) |
+| `csam_exempt_pubkeys` | string list or null, optional | hex pubkeys whose uploads the automatic checks (media analysis' `block_media`, similarity to blocked blobs) never block, nor another uploader's copy of the same blob; the checks still run and log what they would have blocked (`exempt (csam_exempt_pubkeys)`). Purges by a moderator are not limited (default none) |
 | `csam_matview_refresh_s` | number or null, optional | the embedding check of an upload reads the materialized view `media_uploads_csam`, refreshed this often (e.g. 60), instead of `media_uploads_media_block_csam` (default null). The view must exist: columns `sha256`, `id`, `reason`, with a unique index on `sha256` (needed to refresh it concurrently) |
 | `max_stuck_resets` | int, optional | times a node found started and unfinished at start is made pending again before it is finished as failed (default 3; 0 = never run again) |
 | `cloudflare_cache` | object or null | `{zone_id, api_key}` for cache purges |

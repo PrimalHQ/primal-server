@@ -159,5 +159,34 @@ let download_refuses_private () =
   Alcotest.(check (result string string)) "refused" (Error (Printf.sprintf "download %s: refused: 127.0.0.1: not a public address" url)) r;
   Alcotest.(check int) "never connected" 0 !accepted
 
+(* a finished node deletes the files of its arguments, except the ones its running parent shares *)
+let payload_cleanup () =
+  let a = String.make 64 'a' and b = String.make 64 'b' in
+  let vec h : Pgj.t = `Assoc [ ("_ty", `String "Vector{UInt8}"); ("_cache_sha256", `String h) ] in
+  let node args kwargs = Procgraph.make_node ~mod_:"m" ~func:"f" ~args:(Pgj.tuple args) ~kwargs:(`Assoc kwargs) in
+  let check name expected ~parent n = Alcotest.(check (list string)) name expected (Procgraph.payloads_to_delete ~parent n) in
+  let upload = node [ `String "x"; vec a ] [] in
+  check "no parent" [ a ] ~parent:None upload;
+  check "shared with the parent" [] ~parent:(Some upload) (node [ vec a ] [ ("sha256", `String "x") ]);
+  check "its own (a video frame)" [ b ] ~parent:(Some upload) (node [ vec b ] []);
+  check "both, one in kwargs" [ b ] ~parent:(Some upload) (node [ vec a ] [ ("data", vec b) ]);
+  check "parent without files" [ a ] ~parent:(Some (node [] [])) (node [ vec a ] [])
+
+(* csam_exempt_pubkeys: which keys are accepted, and the uploader's own exemption (no DB needed) *)
+let csam_exempt_config () =
+  let pk = String.concat "" (List.init 32 (fun _ -> "ab")) and sha = String.make 64 'c' in
+  let cfg v = (media_cfg v).csam_exempt_pubkeys in
+  let keys l = [ ("csam_exempt_pubkeys", `List (List.map (fun s -> `String s) l)) ] in
+  Alcotest.(check (list string)) "default" [] (cfg []);
+  Alcotest.(check (list string)) "null" [] (cfg [ ("csam_exempt_pubkeys", `Null) ]);
+  Alcotest.(check (list string)) "lowercased" [ pk ] (cfg (keys [ String.uppercase_ascii pk ]));
+  List.iter (fun bad -> Alcotest.(check bool) ("refused: " ^ bad) true (match cfg (keys [ bad ]) with _ -> false | exception _ -> true)) [ ""; "npub1xyz"; String.make 63 'a'; String.make 64 'z' ];
+  let c = { (media_cfg []) with blossom_hosts = [ "blossom.example" ] } in
+  let sha_of u = Nodes_moderation.blossom_sha256 c u in
+  Alcotest.(check (option string)) "blossom url" (Some sha) (sha_of ("https://blossom.example/" ^ sha ^ ".jpg"));
+  Alcotest.(check (option string)) "without extension" (Some sha) (sha_of ("https://blossom.example/" ^ sha));
+  Alcotest.(check (option string)) "other host" None (sha_of ("https://other.example/" ^ sha ^ ".jpg"));
+  Alcotest.(check (option string)) "no hash" None (sha_of "https://blossom.example/x.jpg")
+
 let () = Alcotest.run "primal_jobs_media" [ ("download", [ Alcotest.test_case "direct hosts" `Quick direct_hosts; Alcotest.test_case "refuses private" `Quick download_refuses_private ]); ("proc", [ Alcotest.test_case "run" `Quick proc_run ]); ("blossom", [ Alcotest.test_case "paths" `Quick blossom_paths ]); ("pgj", [ Alcotest.test_case "julia_float" `Quick julia_float; Alcotest.test_case "typed json" `Quick typed_json ]); ("store", [ Alcotest.test_case "key hash" `Quick key_hash ]);
-    ("upload", [ Alcotest.test_case "embedding input" `Quick upload_embedding_input; Alcotest.test_case "csam list" `Quick csam_list_choice ]); ("scheduler", [ Alcotest.test_case "max_stuck_resets" `Quick stuck_resets_config ]) ]
+    ("upload", [ Alcotest.test_case "embedding input" `Quick upload_embedding_input; Alcotest.test_case "csam list" `Quick csam_list_choice; Alcotest.test_case "csam exempt keys" `Quick csam_exempt_config ]); ("scheduler", [ Alcotest.test_case "payload cleanup" `Quick payload_cleanup; Alcotest.test_case "max_stuck_resets" `Quick stuck_resets_config ]) ]

@@ -65,6 +65,7 @@ type t = {
   julia_duty_concurrency : int; (* running-node limit of import_upload_3 / block_media / purge_media_ (the funcs Julia used to run; the name is kept for the configs) *)
   refresh_matview_period_s : float; (* pn_time_for_pubkeys refresh period *)
   csam_matview_refresh_s : float option; (* refresh period of the materialized view media_uploads_csam, which the embedding check then reads; None (default): it reads media_uploads_media_block_csam *)
+  csam_exempt_pubkeys : string list; (* hex pubkeys whose uploads no automatic check blocks (Nodes_moderation.csam_exempt); default none *)
   max_stuck_resets : int; (* times a node found started and unfinished at start is run again (Procgraph.reset_stuck); default 3 *)
   cloudflare_cache : (string * string) option; (* zone_id, api_key for purge *)
   blossom_hosts : string list; (* purge_media_: ["blossom.primal.net", "blossom-dev.primal.net"] *)
@@ -121,6 +122,15 @@ let of_json (j : Yojson.Safe.t) : t =
     julia_duty_concurrency = rint j "julia_duty_concurrency";
     refresh_matview_period_s = rfloat j "refresh_matview_period_s";
     csam_matview_refresh_s = (match field_opt j "csam_matview_refresh_s" with Some (`Int n) when n >= 1 -> Some (float_of_int n) | Some (`Float f) when f >= 1.0 -> Some f | None | Some `Null -> None | Some _ -> failwith "csam_matview_refresh_s: a number of seconds >= 1, or null");
+    csam_exempt_pubkeys =
+      (match field_opt j "csam_exempt_pubkeys" with
+      | None | Some `Null -> []
+      | Some _ ->
+          List.map
+            (fun pk ->
+              let pk = String.lowercase_ascii pk in
+              match Hex_util.decode_opt pk with Some b when String.length b = 32 -> pk | _ -> failwith ("csam_exempt_pubkeys: not a hex pubkey: " ^ pk))
+            (rstrlist j "csam_exempt_pubkeys"));
     max_stuck_resets = (match field_opt j "max_stuck_resets" with Some (`Int n) when n >= 0 -> n | _ -> 3);
     cloudflare_cache = (match field j "cloudflare_cache" with `Null -> None | o -> Some (rstr o "zone_id", rstr o "api_key"));
     blossom_hosts = rstrlist j "blossom_hosts";

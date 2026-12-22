@@ -238,10 +238,39 @@ let inc_counter_pn (ctx : ctx) (n : node) : Pgj.t =
   | Some "Vector{UInt8}", _ -> `Int (inc_counter ctx ~key_hex:(Hex_util.encode (Option.get (Pgj.read_vec_u8 ~dir:ctx.cfg.binary_data_cache_dir key))) ~key_class:(Option.value key_class ~default:"") ~prop ~delta)
   | _ -> fail "unsupported key type"
 
+(* The blob of a Blossom URL: its sha256 in hex. *)
+let blossom_sha256 (cfg : Media_config.t) (surl : string) : string option =
+  let host, path = url_parts surl in
+  if not (List.mem host cfg.blossom_hosts) then None
+  else
+    let name = fst (splitext (if String.length path > 0 && path.[0] = '/' then String.sub path 1 (String.length path - 1) else path)) in
+    match Hex_util.decode_opt name with Some b when String.length b = 32 -> Some (String.lowercase_ascii name) | _ -> None
+
+(* Whether the automatic checks (media analysis, similarity to blocked blobs) must leave the file at
+   [surl] alone: its uploader is in csam_exempt_pubkeys, or one of these keys has uploaded the same
+   blob (an automatic block of somebody else's copy would take the exempt key's with it). The checks
+   still run, and what they would have blocked is logged. purge_media_ itself is not limited: a
+   deletion by the uploader and a purge by a moderator work as for any key. *)
+let csam_exempt (ctx : ctx) ~(pubkey_hex : string option) ~(surl : string) : bool =
+  match ctx.cfg.csam_exempt_pubkeys with
+  | [] -> false
+  | keys -> (
+      (match pubkey_hex with Some pk -> List.mem (String.lowercase_ascii pk) keys | None -> false)
+      ||
+      match blossom_sha256 ctx.cfg surl with
+      | None -> false
+      | Some sha ->
+          qm ctx "select 1 from media_uploads where sha256 = decode($1,'hex') and media_block_id is null and encode(pubkey,'hex') = any (string_to_array($2,',')) limit 1" [ Some sha; Some (String.concat "," keys) ] <> [])
+
 (* MediaAnalysis.block_media(pubkey, surl; reason, extra) *)
 let block_media_pn (ctx : ctx) (n : node) : Pgj.t =
   let pk_arg, surl = match Pgj.as_tuple n.args with pk :: surl :: _ -> (pk, Option.get (Pgj.as_string surl)) | _ -> fail "invalid args" in
   let reason = Option.value (Pgj.kw n.kwargs "reason") ~default:`Null and extra = Option.value (Pgj.kw n.kwargs "extra") ~default:(Pgj.namedtuple []) in
+  if csam_exempt ctx ~pubkey_hex:(pubkey_arg pk_arg) ~surl then begin
+    log "block_media %s: exempt (csam_exempt_pubkeys), not blocked: %s" surl (Option.value (Pgj.as_string reason) ~default:"");
+    `Null
+  end
+  else begin
   ignore (pnd ctx ~mod_:"PrimalServer.InternalServices" ~func:"purge_media_" ~args:(Pgj.tuple [ pk_arg; `String surl ]) ~kwargs:(`Assoc [ ("reason", reason); ("extra", extra) ]));
   (match pubkey_arg pk_arg with
   | Some pk ->
@@ -251,6 +280,7 @@ let block_media_pn (ctx : ctx) (n : node) : Pgj.t =
         ignore (pnd ctx ~mod_:"Main.MediaAnalysis" ~func:"purge_user_content" ~args:(Pgj.tuple [ Pgj.pubkey_id_hex pk ]) ~kwargs:(`Assoc [ ("reason", reason); ("extra", extra) ]))
   | None -> ());
   `Null
+  end
 
 (* MediaAnalysis.purge_user_content: a POST to the private purger (configured URL) *)
 let purge_user_content_pn (ctx : ctx) (n : node) : Pgj.t =
