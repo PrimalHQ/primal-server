@@ -180,10 +180,11 @@ let notification_token_rows (c : Db.membership Db.conn) ~(platform : string) ~(t
 (* app.jl update_push_notification_token_for_nip46. A signer key has one row per platform and scope
    (the primary key), its latest registration: the insert replaces the row a new push token of the
    same key leaves behind (the delete, by token, only matches the rows of the same token). added_at
-   moves, which is how the remote login monitor sees the change. *)
-let delete_monitoring_tokens (c : Db.membership Db.conn) ~(platform : string) ~(token : string) : unit =
+   moves, which is how the remote login monitor sees the change. The delete stays within the scope:
+   an app registers its signer (nip46) and its wallets (nip47) with the same token, one call each. *)
+let delete_monitoring_tokens (c : Db.membership Db.conn) ~(platform : string) ~(token : string) ~(scope : string) : unit =
   let dbh = Db.raw c in
-  ignore [%pgsql dbh "delete from monitoring_notification_tokens where platform = $platform and token = $token"]
+  ignore [%pgsql dbh "delete from monitoring_notification_tokens where platform = $platform and token = $token and scope = $scope"]
 
 let insert_monitoring_token (c : Db.membership Db.conn) ~(platform : string) ~(token : string) ~service_pubkey ~(relays_json : string) ~(environment : string option)
     ~(event_json : string) ~(client_pubkeys_json : string) ~(scope : string) : unit =

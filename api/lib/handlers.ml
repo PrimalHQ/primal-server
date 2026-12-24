@@ -3734,7 +3734,7 @@ let update_push_notification_token_for_nip46 (ctx : ctx) (kw : Kw.t) : outcome =
   let tokens = push_token_events kw ~token in
   with_membership ctx (fun m ->
       mem_transaction m (fun () ->
-          Queries_mem.delete_monitoring_tokens m ~platform ~token;
+          Queries_mem.delete_monitoring_tokens m ~platform ~token ~scope;
           List.iter
             (fun (e, d) ->
               let field k = match d with `Assoc f -> ( match List.assoc_opt k f with Some v -> v | None -> raise Julia_err) | _ -> raise Julia_err in
