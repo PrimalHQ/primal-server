@@ -177,7 +177,10 @@ let notification_token_rows (c : Db.membership Db.conn) ~(platform : string) ~(t
   let dbh = Db.raw c in
   [%pgsql dbh "select pubkey, environment from notification_tokens where platform = $platform and token = $token order by added_at nulls first"]
 
-(* app.jl update_push_notification_token_for_nip46 *)
+(* app.jl update_push_notification_token_for_nip46. A signer key has one row per platform and scope
+   (the primary key), its latest registration: the insert replaces the row a new push token of the
+   same key leaves behind (the delete, by token, only matches the rows of the same token). added_at
+   moves, which is how the remote login monitor sees the change. *)
 let delete_monitoring_tokens (c : Db.membership Db.conn) ~(platform : string) ~(token : string) : unit =
   let dbh = Db.raw c in
   ignore [%pgsql dbh "delete from monitoring_notification_tokens where platform = $platform and token = $token"]
@@ -189,7 +192,9 @@ let insert_monitoring_token (c : Db.membership Db.conn) ~(platform : string) ~(t
     [%pgsql dbh
       "insert into monitoring_notification_tokens (platform, token, service_pubkey, relays, added_at, environment, event_from_user, client_pubkeys, scope) \
        values ($platform, $token, $service_pubkey, $relays_json::jsonb, now(), $?environment, $event_json::jsonb, \
-               array(select decode(x::text, 'hex') from jsonb_array_elements_text($client_pubkeys_json::jsonb) x), $scope) on conflict do nothing"]
+               array(select decode(x::text, 'hex') from jsonb_array_elements_text($client_pubkeys_json::jsonb) x), $scope) \
+       on conflict (platform, service_pubkey, scope) do update set token = excluded.token, relays = excluded.relays, added_at = excluded.added_at, \
+               environment = excluded.environment, event_from_user = excluded.event_from_user, client_pubkeys = excluded.client_pubkeys"]
 
 (* app.jl get_queued_events_for_nip46: take the queued requests of a remote signer *)
 let take_queued_nip46_events (c : Db.membership Db.conn) ~service_pubkey : string list =
