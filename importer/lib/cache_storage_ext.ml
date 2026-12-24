@@ -155,13 +155,15 @@ let for_hashtags (e : Nostr.t) (body : string -> unit) : unit =
 (* Julia for_mentiones: collect the events/pubkeys a note mentions, yielding 2-field tags:
    #[N] content refs into the tag list, a/e tags carrying a 4th "mention" marker (a-tags resolved
    to their current event id), and the bech32 NIP-19 content mentions (re_mention /
-   nip19_decode). *)
+   nip19_decode). Kinds 1, 30023 and 6 as in Julia, plus NIP-22 comments (1111): a comment's
+   content mentions notify (YOU_WERE_MENTIONED_IN_POST, YOUR_POST_WAS_MENTIONED_IN_POST) and are
+   indexed like a note's. *)
+let mention_kind (k : int) : bool =
+  k = Nostr.kind_text_note || k = Nostr.kind_long_form_content || k = Nostr.kind_repost
+  || k = Nostr.kind_comment
+
 let for_mentiones ?(resolve_a = true) (est : CS.est) (e : Nostr.t) (body : Nostr.tag -> unit) : unit =
-  if
-    e.kind = Nostr.kind_text_note
-    || e.kind = Nostr.kind_long_form_content
-    || e.kind = Nostr.kind_repost
-  then begin
+  if mention_kind e.kind then begin
     let tags = Array.of_list e.tags in
     let acc = ref [] in
     let push name value = acc := [ `String name; `String value ] :: !acc in

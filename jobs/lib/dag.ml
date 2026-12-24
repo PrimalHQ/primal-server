@@ -442,7 +442,7 @@ let advsearch_node (r : run) ~now =
 
 let event_mentions_node (r : run) =
   process_segments r ~cov:(T.cov T.event_mentions ^ "/1") ~step:day (fun est t1 t2 ->
-      List.iter (fun e -> DI.import_event_mentions est e) (events_in_window est.CS.dbh ~t1 ~t2 ~kinds:[ 1; 30023; 6 ]))
+      List.iter (fun e -> DI.import_event_mentions est e) (events_in_window est.CS.dbh ~t1 ~t2 ~kinds:[ 1; 30023; 6; 1111 ]))
 
 let note_stats_node (r : run) ~now =
   process_segments r ~cov:(T.cov T.note_stats ^ "/1") ~step:day ~since:(max r.since (now - (30 * day))) (fun est t1 t2 ->

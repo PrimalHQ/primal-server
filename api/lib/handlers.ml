@@ -1895,7 +1895,7 @@ module Rmfp = struct
       | _ -> ()
     in
     (match e.kind with
-    | 1 | 30023 | 6 ->
+    | 1 | 30023 | 6 | 1111 ->
         List.iter
           (fun n -> match int_of_string_opt n with Some i -> ( match List.nth_opt e.tags i with Some t when List.length (tag_fields t) >= 2 -> add (tag_fields t) | _ -> ()) | None -> ())
           (all_matches re_hashref e.content 1);

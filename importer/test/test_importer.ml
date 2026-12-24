@@ -300,6 +300,13 @@ let test_domain_denylist () =
     | _ -> false
     | exception Cfg.Config_error _ -> true)
 
+(* the kinds whose content mentions notify and are indexed: notes, articles, reposts and NIP-22
+   comments; reactions, DMs and metadata don't *)
+let test_mention_kinds () =
+  List.iter
+    (fun (k, want) -> Alcotest.(check bool) (Printf.sprintf "kind %d" k) want (Primal_importer.Cache_storage_ext.mention_kind k))
+    [ (1, true); (30023, true); (6, true); (1111, true); (0, false); (4, false); (7, false); (9735, false) ]
+
 let () =
   Alcotest.run "importer"
     [
@@ -317,6 +324,7 @@ let () =
           Alcotest.test_case "syncer helpers" `Quick test_syncer_helpers;
           Alcotest.test_case "nip05 guard" `Quick test_nip05_guard;
           Alcotest.test_case "domain denylist" `Quick test_domain_denylist;
+          Alcotest.test_case "mention kinds" `Quick test_mention_kinds;
         ] );
       ("lnurl", [ Alcotest.test_case "public only" `Quick test_lnurl_public_only ]);
       ("athos", [ Alcotest.test_case "size rule and body cut" `Quick test_athos_size; Alcotest.test_case "config" `Quick test_athos_config ]);
